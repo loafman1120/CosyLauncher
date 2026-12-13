@@ -1,0 +1,117 @@
+use gpui::{prelude::*, *};
+
+pub const BLUE: u32 = 0x106fca;
+pub const WHITE: u32 = 0xffffff;
+pub const MUTED: u32 = 0x788899;
+pub const PALE: u32 = 0xe6f3ff;
+pub const CUBE: &str = "M12 2 22 7 22 17 12 22 2 17 2 7Z M2 7 12 12 22 7 M12 12V22";
+pub const DOWN: &str = "M6 9 12 15 18 9";
+pub const GRID: &str = "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z";
+pub const GEAR: &str = "M7 3H17L22 12 17 21H7L2 12Z M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12";
+pub const MOD: &str =
+    "M3 4H9A3 3 0 1 1 15 4H20V10A3 3 0 1 1 20 16V21H14A3 3 0 1 0 8 21H3V15A3 3 0 1 0 3 9Z";
+
+pub fn icon(path: &str) -> Svg {
+    // GPUI skips SVG painting when the element has no explicit color.
+    svg().text_color(rgb(MUTED)).size(px(17.)).data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="{path}"/></svg>"#).as_bytes())
+}
+pub fn row() -> Div {
+    div().flex().items_center().gap_2()
+}
+pub fn column() -> Div {
+    div().flex().flex_col()
+}
+pub fn center() -> Div {
+    row().justify_center()
+}
+pub fn small(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(rgb(MUTED))
+        .child(text.into())
+}
+pub fn card() -> Div {
+    column()
+        .flex_none()
+        .p_4()
+        .gap_3()
+        .rounded_md()
+        .bg(rgb(WHITE))
+        .shadow_sm()
+}
+pub fn heading(text: impl Into<SharedString>) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(text.into())
+}
+pub fn sidebar(width: f32) -> Div {
+    column()
+        .flex_none()
+        .py_3()
+        .w(px(width))
+        .bg(rgb(WHITE))
+        .shadow_sm()
+}
+pub fn content(id: &'static str) -> Stateful<Div> {
+    column()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .p_6()
+        .gap(px(14.))
+        .overflow_y_scroll()
+}
+pub fn pill(active: bool) -> Div {
+    center()
+        .px_3()
+        .h(px(28.))
+        .rounded_full()
+        .text_color(rgb(BLUE))
+        .when(active, |s| s.bg(rgb(BLUE)).text_color(rgb(WHITE)))
+}
+pub fn option(label: &'static str, path: &str, active: bool) -> Div {
+    row()
+        .h(px(36.))
+        .text_color(rgb(MUTED))
+        .when(active, |s| s.text_color(rgb(BLUE)).bg(rgb(PALE)))
+        .child(
+            div()
+                .w(px(4.))
+                .mr_1()
+                .h(px(24.))
+                .rounded_full()
+                .when(active, |s| s.bg(rgb(BLUE))),
+        )
+        .child(icon(path).text_color(rgb(if active { BLUE } else { MUTED })))
+        .child(label)
+}
+pub fn button(label: &'static str) -> Div {
+    center()
+        .w(px(140.))
+        .h(px(35.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(0xc5d0dc))
+        .text_color(rgb(MUTED))
+        .child(label)
+}
+pub fn actions(labels: &[&'static str]) -> Div {
+    row()
+        .gap_4()
+        .flex_wrap()
+        .children(labels.iter().map(|label| button(label)))
+}
+pub fn field(label: &'static str, value: &'static str) -> Div {
+    row().flex_1().child(div().w(px(44.)).child(label)).child(
+        row()
+            .flex_1()
+            .px_2()
+            .h(px(28.))
+            .border_1()
+            .border_color(rgb(0xb8cee4))
+            .rounded_sm()
+            .text_color(rgb(MUTED))
+            .justify_between()
+            .child(value)
+            .when(!value.is_empty(), |s| s.child(icon(DOWN))),
+    )
+}

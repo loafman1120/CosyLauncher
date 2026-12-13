@@ -1,0 +1,11 @@
+{
+  "account":"CosyPlayer",
+  "loader":"Fabric",
+  "mods":[
+    {"name":"Fabric API","color":11765822,"category":"支持库","description":"为 Fabric 模组提供通用接口和基础功能。","versions":["1.21.4","1.21.1","1.20.1","1.19.4"],"downloads":"1.8 亿","source":"Modrinth"},
+    {"name":"Sodium","color":3253862,"category":"性能优化","description":"优化区块渲染，改善帧率和画面流畅度。","versions":["1.21.4","1.21.1","1.20.1"],"downloads":"9600 万","source":"Modrinth"},
+    {"name":"Iris Shaders","color":8804571,"category":"光影","description":"加载光影包，调整光照、水面和阴影效果。","versions":["1.21.4","1.21.1"],"downloads":"7200 万","source":"Modrinth"},
+    {"name":"Mod Menu","color":3962550,"category":"实用工具","description":"在游戏中查看已安装的模组和配置。","versions":["1.21.4","1.21.1","1.20.1"],"downloads":"5100 万","source":"Modrinth"},
+    {"name":"AppleSkin","color":14444624,"category":"界面","description":"在物品说明中展示食物的饱食度和饱和度。","versions":["1.21.1","1.20.1"],"downloads":"4200 万","source":"CurseForge"}
+  ]
+}
