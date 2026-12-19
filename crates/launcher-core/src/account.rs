@@ -8,7 +8,93 @@ use std::{collections::BTreeMap, time::Duration};
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 use zeroize::Zeroizing;
+mod saved;
+pub use saved::{LoginOutcome, LoginStore};
 pub mod yggdrasil;
+
+/// Only the operation is retained on access denial, never the response body or URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthStage {
+    DeviceCode,
+    DeviceToken,
+    Refresh,
+    XboxLive,
+    Xsts,
+    MinecraftLogin,
+    Store,
+    Profile,
+    License,
+}
+
+impl AuthStage {
+    async fn send(self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let response = request
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await?;
+        self.check_access(response.status())?;
+        Ok(response)
+    }
+
+    fn check_access(self, status: reqwest::StatusCode) -> Result<()> {
+        if status == reqwest::StatusCode::FORBIDDEN {
+            return Err(Error::AuthForbidden(self));
+        }
+        // OAuth polling, XSTS and missing profiles have their own status handling.
+        Ok(())
+    }
+}
+
+struct Grant {
+    account: Account,
+    refresh: Option<Zeroizing<String>>,
+}
+
+impl Grant {
+    async fn persist(self, required: bool) -> Result<Account> {
+        if let Some(secret) = self.refresh {
+            save_secret(&self.account.client_id, self.account.id, secret).await?;
+        } else if required {
+            return Err(Error::Auth("missing refresh token"));
+        }
+        Ok(self.account)
+    }
+}
+
+async fn save_secret(client: &str, id: Uuid, secret: Zeroizing<String>) -> Result<()> {
+    credential(client, id, move |entry| entry.set_password(&secret)).await
+}
+
+fn credential_error(error: keyring::Error) -> Error {
+    use zeroize::Zeroize;
+    match error {
+        keyring::Error::NoEntry => Error::Auth("missing credential"),
+        keyring::Error::TooLong(..) => Error::Auth("credential too long"),
+        keyring::Error::Ambiguous(_) => Error::Auth("ambiguous credential"),
+        keyring::Error::BadEncoding(mut bytes) | keyring::Error::BadDataFormat(mut bytes, _) => {
+            bytes.zeroize();
+            Error::Auth("invalid credential")
+        }
+        _ => Error::Credential,
+    }
+}
+
+fn refresh_response(status: reqwest::StatusCode, data: Value) -> Result<Value> {
+    if status.is_success() {
+        Ok(data)
+    } else if status == reqwest::StatusCode::BAD_REQUEST && data["error"] == "invalid_grant" {
+        Err(Error::Auth("refresh revoked"))
+    } else {
+        Err(Error::Auth("refresh failed"))
+    }
+}
+
+fn take_secret(data: &mut Value, key: &'static str) -> Result<Zeroizing<String>> {
+    match data.get_mut(key).map(Value::take) {
+        Some(Value::String(value)) if !value.is_empty() => Ok(Zeroizing::new(value)),
+        _ => Err(Error::Auth(key)),
+    }
+}
 
 const TOKEN: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
 const SCOPE: &str = "XboxLive.signin offline_access";
@@ -42,6 +128,10 @@ impl Account {
             agent: None,
         })
     }
+    pub fn expires_at(&self) -> Option<Instant> {
+        self.expires
+    }
+
     pub fn is_expired(&self) -> bool {
         self.expires.is_some_and(|expiry| Instant::now() >= expiry)
     }
@@ -77,6 +167,18 @@ struct DeviceResponse {
     expires_in: u64,
     interval: Option<u64>,
 }
+// Microsoft consumer codes and Entra codes use different verification pages.
+// Only open known HTTPS endpoints, and keep the URI paired with its own code.
+fn validate_verification_uri(uri: &str) -> Result<()> {
+    match uri.strip_suffix('/').unwrap_or(uri) {
+        "https://www.microsoft.com/link"
+        | "https://www.microsoft.com/devicelogin"
+        | "https://microsoft.com/devicelogin"
+        | "https://login.microsoftonline.com/common/oauth2/deviceauth" => Ok(()),
+        _ => Err(Error::Auth("untrusted device verification URI")),
+    }
+}
+
 pub struct DeviceLogin {
     pub verification_uri: String,
     pub user_code: String,
@@ -103,12 +205,13 @@ async fn credential<T: Send + 'static>(
     let service = format!("CosyLauncher/Microsoft/{client}");
     tokio::task::spawn_blocking(move || keyring::Entry::new(&service, &id.to_string()).and_then(op))
         .await?
-        .map_err(|_| Error::Credential)
+        .map_err(credential_error)
 }
 impl Microsoft {
     /// Use a registered public client with Xbox Live and Minecraft API access.
     pub fn new(client_id: Uuid) -> Result<Self> {
         let http = Client::builder()
+            .user_agent(concat!("CosyLauncher/", env!("CARGO_PKG_VERSION")))
             .https_only(true)
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
@@ -136,11 +239,12 @@ impl Microsoft {
     }
 
     async fn begin_with_scope(&self, scope: &str) -> Result<DeviceLogin> {
-        let response = self
-            .http
-            .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode")
-            .form(&[("client_id", self.client_id.as_str()), ("scope", scope)])
-            .send()
+        let response = AuthStage::DeviceCode
+            .send(
+                self.http
+                    .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode")
+                    .form(&[("client_id", self.client_id.as_str()), ("scope", scope)]),
+            )
             .await?;
         if let Err(status) = response.error_for_status_ref() {
             if response.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -154,6 +258,7 @@ impl Microsoft {
             return Err(status.into());
         }
         let d: DeviceResponse = response.json().await?;
+        validate_verification_uri(&d.verification_uri)?;
         Ok(DeviceLogin {
             verification_uri: d.verification_uri,
             user_code: d.user_code,
@@ -165,34 +270,46 @@ impl Microsoft {
     }
     pub async fn finish(
         &self,
-        mut login: DeviceLogin,
+        login: DeviceLogin,
         remember: bool,
         cancel: &CancellationToken,
     ) -> Result<Account> {
+        let grant = self.authorize(login, cancel).await?;
+        if remember {
+            grant.persist(true).await
+        } else {
+            Ok(grant.account)
+        }
+    }
+
+    async fn poll_device(&self, login: &DeviceLogin) -> Result<(bool, Value)> {
+        let response = AuthStage::DeviceToken
+            .send(self.http.post(TOKEN).form(&[
+                ("client_id", self.client_id.as_str()),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", login.code.as_str()),
+            ]))
+            .await?;
+        let success = response.status().is_success();
+        let data: Value = response.json().await?;
+        Ok((success, data))
+    }
+
+    async fn authorize(&self, login: DeviceLogin, cancel: &CancellationToken) -> Result<Grant> {
         if login.client_id != self.client_id {
             return Err(Error::Auth("client mismatch"));
         }
+        let mut interval = login.interval;
         let poll = async {
             loop {
-                sleep(login.interval).await;
-                let response = self
-                    .http
-                    .post(TOKEN)
-                    .form(&[
-                        ("client_id", self.client_id.as_str()),
-                        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                        ("device_code", login.code.as_str()),
-                    ])
-                    .send()
-                    .await?;
-                let success = response.status().is_success();
-                let data: Value = response.json().await?;
+                sleep(interval).await;
+                let (success, data) = self.poll_device(&login).await?;
                 if success {
                     return Ok(data);
                 }
                 match data["error"].as_str() {
                     Some("authorization_pending") => continue,
-                    Some("slow_down") => login.interval += Duration::from_secs(5),
+                    Some("slow_down") => interval += Duration::from_secs(5),
                     Some("expired_token") => return Err(Error::Auth("device code expired")),
                     Some("authorization_declined" | "access_denied") => {
                         return Err(Error::Auth("authorization declined"));
@@ -206,64 +323,73 @@ impl Microsoft {
         _=tokio::time::sleep_until(login.expires)=>return Err(Error::Auth("device code expired")),
         result=poll=>result?
         };
-        tokio::select! {_=cancel.cancelled()=>Err(Error::Cancelled),result=self.exchange(data,remember,None)=>result}
+        tokio::select! {_=cancel.cancelled()=>Err(Error::Cancelled),result=self.exchange(data,None)=>result}
     }
     pub async fn refresh(&self, id: Uuid) -> Result<Account> {
-        let refresh =
-            Zeroizing::new(credential(&self.client_id, id, |entry| entry.get_password()).await?);
-        let data = self
-            .http
-            .post(TOKEN)
-            .form(&[
+        self.renew(id).await?.persist(false).await
+    }
+
+    async fn renew(&self, id: Uuid) -> Result<Grant> {
+        let refresh = credential(&self.client_id, id, |entry| {
+            entry.get_password().map(Zeroizing::new)
+        })
+        .await?;
+        let response = AuthStage::Refresh
+            .send(self.http.post(TOKEN).form(&[
                 ("client_id", self.client_id.as_str()),
                 ("grant_type", "refresh_token"),
                 ("refresh_token", refresh.as_str()),
                 ("scope", SCOPE),
-            ])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+            ]))
             .await?;
-        self.exchange(data, true, Some(id)).await
+        let status = response.status();
+        if status != reqwest::StatusCode::BAD_REQUEST {
+            response.error_for_status_ref()?;
+        }
+        let data = refresh_response(status, response.json().await?)?;
+        self.exchange(data, Some(id)).await
     }
     pub async fn forget(&self, id: Uuid) -> Result<()> {
-        credential(&self.client_id, id, |entry| entry.delete_credential()).await
+        match credential(&self.client_id, id, |entry| entry.delete_credential()).await {
+            Err(Error::Auth("missing credential")) => Ok(()),
+            result => result,
+        }
     }
-    async fn exchange(
-        &self,
-        mut data: Value,
-        remember: bool,
-        expected: Option<Uuid>,
-    ) -> Result<Account> {
-        let live = Zeroizing::new(field(&data, "/access_token")?.to_owned());
-        data["access_token"] = Value::Null;
-        let user: Value = self
-            .http
-            .post("https://user.auth.xboxlive.com/user/authenticate")
-            .json(&json!({
-                "Properties": {
-                    "AuthMethod":"RPS",
-                    "SiteName":"user.auth.xboxlive.com",
-                    "RpsTicket":format!("d={}",live.as_str())
-                },
-                "RelyingParty":"http://auth.xboxlive.com",
-                "TokenType":"JWT"
-            }))
-            .send()
+    async fn exchange(&self, mut data: Value, expected: Option<Uuid>) -> Result<Grant> {
+        let live = take_secret(&mut data, "access_token")?;
+        let refresh = if data.get("refresh_token").is_some() {
+            Some(take_secret(&mut data, "refresh_token")?)
+        } else {
+            None
+        };
+        let user: Value = AuthStage::XboxLive
+            .send(
+                self.http
+                    .post("https://user.auth.xboxlive.com/user/authenticate")
+                    .json(&json!({
+                        "Properties": {
+                            "AuthMethod":"RPS",
+                            "SiteName":"user.auth.xboxlive.com",
+                            "RpsTicket":format!("d={}",live.as_str())
+                        },
+                        "RelyingParty":"http://auth.xboxlive.com",
+                        "TokenType":"JWT"
+                    })),
+            )
             .await?
             .error_for_status()?
             .json()
             .await?;
-        let response = self
-            .http
-            .post("https://xsts.auth.xboxlive.com/xsts/authorize")
-            .json(&json!({
-                "Properties":{"SandboxId":"RETAIL","UserTokens":[field(&user,"/Token")?]},
-                "RelyingParty":"rp://api.minecraftservices.com/",
-                "TokenType":"JWT"
-            }))
-            .send()
+        let response = AuthStage::Xsts
+            .send(
+                self.http
+                    .post("https://xsts.auth.xboxlive.com/xsts/authorize")
+                    .json(&json!({
+                        "Properties":{"SandboxId":"RETAIL","UserTokens":[field(&user,"/Token")?]},
+                        "RelyingParty":"rp://api.minecraftservices.com/",
+                        "TokenType":"JWT"
+                    })),
+            )
             .await?;
         let success = response.status().is_success();
         let xbox: Value = response.json().await?;
@@ -275,35 +401,40 @@ impl Microsoft {
             field(&xbox, "/DisplayClaims/xui/0/uhs")?,
             field(&xbox, "/Token")?
         );
-        let mc: Value = self
-            .http
-            .post("https://api.minecraftservices.com/authentication/login_with_xbox")
-            .json(&json!({"identityToken":identity}))
-            .send()
+        let mc: Value = AuthStage::MinecraftLogin
+            .send(
+                self.http
+                    .post("https://api.minecraftservices.com/authentication/login_with_xbox")
+                    .json(&json!({"identityToken":identity})),
+            )
             .await?
             .error_for_status()?
             .json()
             .await?;
         let token = field(&mc, "/access_token")?;
 
-        self.http
-            .get("https://api.minecraftservices.com/entitlements/mcstore")
-            .bearer_auth(token)
-            .send()
+        AuthStage::Store
+            .send(
+                self.http
+                    .get("https://api.minecraftservices.com/entitlements/mcstore")
+                    .bearer_auth(token),
+            )
             .await?
             .error_for_status()?;
-        let response = self
-            .http
-            .get("https://api.minecraftservices.com/minecraft/profile")
-            .bearer_auth(token)
-            .send()
+        let response = AuthStage::Profile
+            .send(
+                self.http
+                    .get("https://api.minecraftservices.com/minecraft/profile")
+                    .bearer_auth(token),
+            )
             .await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
-            let license: Value = self
-                .http
-                .get("https://api.minecraftservices.com/entitlements/license")
-                .bearer_auth(token)
-                .send()
+            let license: Value = AuthStage::License
+                .send(
+                    self.http
+                        .get("https://api.minecraftservices.com/entitlements/license")
+                        .bearer_auth(token),
+                )
                 .await?
                 .error_for_status()?
                 .json()
@@ -311,30 +442,27 @@ impl Microsoft {
             return Err(missing_profile(&license));
         }
         let profile: Value = response.error_for_status()?.json().await?;
-        self.build_account(data, remember, expected, &xbox, &mc, &profile)
-            .await
+        let account = self.build_account(expected, &xbox, &mc, &profile)?;
+        if account.is_expired() {
+            return Err(Error::Auth("expired Minecraft session"));
+        }
+        Ok(Grant { account, refresh })
     }
 
-    async fn build_account(
+    fn build_account(
         &self,
-        data: Value,
-        remember: bool,
         expected: Option<Uuid>,
         xbox: &Value,
         mc: &Value,
         profile: &Value,
     ) -> Result<Account> {
         let id = Uuid::parse_str(field(profile, "/id")?).map_err(|_| Error::Auth("profile ID"))?;
+        if id.is_nil() {
+            return Err(Error::Auth("profile ID"));
+        }
         let name = field(profile, "/name")?.to_owned();
         if expected.is_some_and(|e| e != id) {
             return Err(Error::Auth("profile mismatch"));
-        }
-        if remember && (expected.is_none() || data["refresh_token"].is_string()) {
-            let secret = Zeroizing::new(field(&data, "/refresh_token")?.to_owned());
-            credential(&self.client_id, id, move |entry| {
-                entry.set_password(secret.as_str())
-            })
-            .await?;
         }
         let ttl = mc["expires_in"]
             .as_u64()
@@ -383,6 +511,77 @@ fn missing_profile(license: &Value) -> Error {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "writes a disposable synthetic entry in the OS credential store"]
+    async fn system_keyring_round_trip() -> Result<()> {
+        let client = Microsoft::new(Uuid::new_v4())?;
+        let id = Uuid::new_v4();
+        let verify = async {
+            for value in ["synthetic-first", "synthetic-rotated"] {
+                save_secret(&client.client_id, id, Zeroizing::new(value.to_owned())).await?;
+                let read = credential(&client.client_id, id, |entry| {
+                    entry.get_password().map(Zeroizing::new)
+                })
+                .await?;
+                if read.as_str() != value {
+                    return Err(Error::Auth("round trip mismatch"));
+                }
+            }
+            Ok(())
+        }
+        .await;
+        client.forget(id).await?;
+        verify?;
+        assert!(matches!(
+            credential(&client.client_id, id, |entry| entry
+                .get_password()
+                .map(Zeroizing::new))
+            .await,
+            Err(Error::Auth("missing credential"))
+        ));
+        client.forget(id).await
+    }
+
+    #[test]
+    fn refresh_does_not_confuse_service_failure_with_revocation() {
+        use reqwest::StatusCode;
+        let revoked = json!({"error":"invalid_grant"});
+        assert!(matches!(
+            refresh_response(StatusCode::BAD_REQUEST, revoked.clone()),
+            Err(Error::Auth("refresh revoked"))
+        ));
+        assert!(matches!(
+            refresh_response(StatusCode::SERVICE_UNAVAILABLE, revoked),
+            Err(Error::Auth("refresh failed"))
+        ));
+        assert!(matches!(
+            refresh_response(StatusCode::BAD_REQUEST, json!({"error":"invalid_client"})),
+            Err(Error::Auth("refresh failed"))
+        ));
+    }
+
+    #[test]
+    fn credentials_are_moved_out_of_json_and_errors_do_not_contain_bytes() -> Result<()> {
+        let mut body = json!({"refresh_token":"test-secret"});
+        let secret = take_secret(&mut body, "refresh_token")?;
+        assert_eq!(secret.as_str(), "test-secret");
+        assert!(body["refresh_token"].is_null());
+        assert!(take_secret(&mut body, "refresh_token").is_err());
+        assert!(matches!(
+            credential_error(keyring::Error::BadEncoding(vec![41, 42])),
+            Error::Auth("invalid credential")
+        ));
+        assert!(matches!(
+            credential_error(keyring::Error::NoEntry),
+            Error::Auth("missing credential")
+        ));
+        assert!(matches!(
+            credential_error(keyring::Error::NoDefaultStore),
+            Error::Credential
+        ));
+        Ok(())
+    }
+
     #[test]
     fn recognizes_public_client_error_only_for_specific_code() {
         assert!(public_client_required(&json!({"error_codes":[70002]})));
@@ -390,6 +589,62 @@ mod tests {
             &json!({"error_description":"AADSTS70002: unsupported"})
         ));
         assert!(!public_client_required(&json!({"error_codes":[7000215]})));
+    }
+
+    #[test]
+    fn forbidden_retains_stage_without_masking_protocol_statuses() -> Result<()> {
+        use reqwest::StatusCode;
+        for stage in [
+            AuthStage::DeviceCode,
+            AuthStage::DeviceToken,
+            AuthStage::Refresh,
+            AuthStage::XboxLive,
+            AuthStage::Xsts,
+            AuthStage::MinecraftLogin,
+            AuthStage::Store,
+            AuthStage::Profile,
+            AuthStage::License,
+        ] {
+            assert!(
+                matches!(stage.check_access(StatusCode::FORBIDDEN), Err(Error::AuthForbidden(s)) if s == stage)
+            );
+        }
+        AuthStage::DeviceToken.check_access(StatusCode::BAD_REQUEST)?;
+        AuthStage::Xsts.check_access(StatusCode::UNAUTHORIZED)?;
+        AuthStage::Profile.check_access(StatusCode::NOT_FOUND)
+    }
+
+    #[test]
+    fn only_microsoft_device_verification_pages_are_opened() {
+        for uri in [
+            "https://www.microsoft.com/link",
+            "https://www.microsoft.com/devicelogin/",
+        ] {
+            assert!(validate_verification_uri(uri).is_ok());
+        }
+        for uri in [
+            "http://www.microsoft.com/link",
+            "https://www.microsoft.com.example.org/link",
+            "https://www.microsoft.com/link?redirect=other",
+            "file:///link",
+            "",
+        ] {
+            assert!(validate_verification_uri(uri).is_err());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requests a disposable device code from Microsoft without displaying or authorizing it"]
+    async fn live_device_login_reaches_pending_authorization() -> Result<()> {
+        let client =
+            Microsoft::from_client_id(option_env!("COSY_MICROSOFT_CLIENT_ID").unwrap_or_default())?;
+        let device = client.begin().await?;
+        assert!(!device.user_code.is_empty());
+        assert_eq!(device.verification_uri, "https://www.microsoft.com/link");
+        sleep(device.interval).await;
+        let (success, response) = client.poll_device(&device).await?;
+        assert!(!success && response["error"] == "authorization_pending");
+        Ok(())
     }
 
     #[tokio::test]
@@ -457,9 +712,7 @@ mod tests {
         let xbox = json!({"DisplayClaims":{"xui":[{"xid":"42"}]}});
         let profile = json!({"id":id.to_string(),"name":"Alex"});
         let mut mc = json!({"access_token":"test-session","expires_in":3600});
-        let account = client
-            .build_account(Value::Null, false, None, &xbox, &mc, &profile)
-            .await?;
+        let account = client.build_account(None, &xbox, &mc, &profile)?;
         let args = account.parameters()?;
         assert_eq!(args["auth_uuid"], id.simple().to_string());
         assert_eq!(args["auth_player_name"], "Alex");
@@ -468,9 +721,7 @@ mod tests {
         assert_eq!(args["clientid"], client.client_id);
         assert_eq!(args["user_type"], "msa");
         mc["expires_in"] = json!(60);
-        let expired = client
-            .build_account(Value::Null, false, None, &xbox, &mc, &profile)
-            .await?;
+        let expired = client.build_account(None, &xbox, &mc, &profile)?;
         assert!(matches!(
             expired.parameters(),
             Err(Error::Auth("expired Minecraft session"))

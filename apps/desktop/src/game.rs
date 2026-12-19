@@ -11,6 +11,7 @@ use launcher_core::{
     repository::Repository,
 };
 
+#[derive(Clone)]
 pub struct Request {
     pub root: PathBuf,
     pub version: String,
@@ -30,7 +31,7 @@ pub enum Failure {
     Exit(Option<i32>),
 }
 
-fn is_modded(game: &launcher_core::repository::Resolved<'_>) -> bool {
+pub(crate) fn is_modded(game: &launcher_core::repository::Resolved<'_>) -> bool {
     game.layers.iter().any(|manifest| {
         manifest.id.as_deref().is_some_and(|id| {
             matches!(
@@ -97,7 +98,7 @@ impl Request {
                 &account,
                 &java.gui_binary(),
                 &run,
-                Platform::host(""),
+                Platform::current(),
                 Default::default(),
             )
             .await

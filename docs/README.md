@@ -7,6 +7,7 @@
 | [核心库使用说明](../crates/launcher-core/README.md) | 查阅账号登录、游戏安装、启动和整合包导入流程，以及与 HMCL 的兼容性差异 |
 | [项目架构](architecture.md) | 确定代码归属、依赖方向、后台任务和数据边界，查看首个验证用例与三端验证计划 |
 | [技术选型与依赖](tech-stack.md) | 查询首批依赖、按功能引入的库、兼容性待验证项及开发工具 |
+| [国际化架构调查与设计](i18n-design.md) | 查看当前 i18n 现状、Fluent 方案、语言回退、迁移和验收设计 |
 | [Rust 下载功能调查](download-investigation.md) | 对照 HMCL 下载语义，比较 Rust 下载库并规划实现分层 |
 | [CosyLauncher 与 HMCLCore 功能差距](core-gap-analysis.md) | 查看已覆盖能力、未完成模块、参考实现和实现优先级 |
 | [正版登录配置](microsoft-setup.md) | 注册 Microsoft 应用、确认 Minecraft API 权限、运行和验证 |

@@ -1,0 +1,13 @@
+app-title = CosyLauncher
+nav-home = 启动
+nav-downloads = 下载
+nav-settings = 设置
+nav-more = 更多
+version-settings = 版本设置
+version-selection = 版本选择
+catalog-missing-directory = 无法定位默认游戏目录
+catalog-loading = 正在查找游戏版本…
+catalog-failed = 无法读取游戏目录
+catalog-issues = 扫描发现 { $count } 个问题，部分版本可能无法显示
+catalog-empty = 未找到游戏版本
+language = 语言

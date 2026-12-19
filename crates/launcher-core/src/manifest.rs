@@ -10,6 +10,17 @@ pub struct Platform<'a> {
     pub bits: u8,
     pub features: Features,
 }
+impl Platform<'static> {
+    /// Detect the host for Mojang rules without probing hardware.
+    pub fn current() -> Self {
+        Self::host(
+            crate::platform::operating_system()
+                .rule_version
+                .as_deref()
+                .unwrap_or_default(),
+        )
+    }
+}
 impl<'a> Platform<'a> {
     pub fn host(version: &'a str) -> Self {
         let os = match std::env::consts::OS {

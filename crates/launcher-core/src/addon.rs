@@ -1,4 +1,5 @@
 //! Local mod metadata and remote project catalogs.
+pub mod community;
 use crate::{
     CancellationToken, Error, Result,
     download::{Downloader, Transfer},
@@ -113,6 +114,8 @@ pub struct Project {
 }
 #[derive(Deserialize)]
 pub struct Version {
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
     pub id: String,
     pub version_number: String,
     pub files: Vec<RemoteFile>,
@@ -124,7 +127,7 @@ pub struct Dependency {
     pub project_id: Option<String>,
     pub dependency_type: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct RemoteFile {
     pub primary: bool,
     pub filename: String,
@@ -132,7 +135,7 @@ pub struct RemoteFile {
     pub size: u64,
     pub hashes: Hashes,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Hashes {
     pub sha1: String,
     pub sha512: String,
@@ -170,6 +173,7 @@ impl Downloader {
         url.query_pairs_mut()
             .append_pair("query", query)
             .append_pair("facets", &json!(facets).to_string())
+            .append_pair("limit", "20")
             .append_pair("offset", &offset.to_string());
         self.metadata(url.as_str(), cancel).await
     }
@@ -217,37 +221,9 @@ impl CurseForge {
         })
     }
     pub async fn file(&self, project: u64, file: u64, dir: &Path) -> Result<Transfer> {
-        let data: Value = self
-            .http
-            .get(format!(
-                "https://api.curseforge.com/v1/mods/{project}/files/{file}"
-            ))
-            .header("X-API-KEY", self.key.clone())
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
+        let response: community::Response<community::CurseFile> = self
+            .request(&format!("{project}/files/{file}"), &[])
             .await?;
-        let item = &data["data"];
-        let name = segment(
-            item["fileName"]
-                .as_str()
-                .ok_or(Error::Invalid("CurseForge filename"))?,
-        )?;
-        let url = item["downloadUrl"]
-            .as_str()
-            .ok_or(Error::Invalid("CurseForge distribution unavailable"))?;
-        let sha1 = item["hashes"]
-            .as_array()
-            .and_then(|hashes| hashes.iter().find(|h| h["algo"] == 1))
-            .and_then(|h| h["value"].as_str())
-            .map(str::to_owned);
-        Ok(Transfer {
-            path: dir.join(name),
-            urls: vec![url.into()],
-            size: item["fileLength"].as_u64(),
-            sha1,
-            sha512: None,
-        })
+        response.data.transfer(dir)
     }
 }

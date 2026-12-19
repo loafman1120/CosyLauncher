@@ -1,37 +1,50 @@
 # 正版账号功能调查与实现方案
 
-> 本文记录接入前的调查与后续规划。桌面版已接入本次会话登录、模式切换和正版启动。配置与实际行为见[正版登录配置](microsoft-setup.md)。记住账号和重启恢复仍属后续规划。
+> 运行、权限和故障处理见[正版登录配置](microsoft-setup.md)。已接入桌面端，真实账号与跨平台验证仍待完成。
 
-本文结合项目文档、当前 `launcher-core` 实现、HMCLCore 参考代码和 crates.io 上的 Rust 库，说明正版账号从登录到启动的完整链路。
+## 已确认的登录行为
 
-## 结论
-
-项目的 Microsoft 认证核心已有代码实现，尚未用真实账号验证，当前缺口在桌面端接入、账号状态持久化、错误呈现、角色管理和皮肤资料。建议继续使用项目现有的 `Microsoft` 服务作为认证边界，不直接替换为第三方高层账号库。`oauth2` 可用于重构 OAuth 请求，`open` 可用于打开设备验证页面，`keyring` 和 `zeroize` 应继续保留。
+默认记住单个正版账号。切离线保留授权，上次为正版时重启自动恢复。用户可在账号区忘记账号后换号。恢复和续期沿用现有状态区，失败时显示原因和重试操作。
 
 ## 认证链路
 
 正版登录需要经过以下步骤。
 
-1. 使用已注册的 Microsoft 公共客户端 ID 请求设备码，作用域为 `XboxLive.signin offline_access`。
-2. 在桌面端显示 `verification_uri` 和 `user_code`，并用 `open` 打开验证地址。用户完成登录后，后台按服务端间隔轮询令牌接口。
+1. 使用已注册的 Microsoft 公共客户端 ID 请求设备码。桌面端通过 `begin()` 申请 `XboxLive.signin offline_access`。
+2. 在桌面端显示 `verification_uri` 和 `user_code`，并通过 GPUI 打开系统浏览器。用户完成登录后，后台按服务端间隔轮询令牌接口。
 3. 将 Microsoft access token 换成 Xbox Live 用户令牌，再换成 XSTS 令牌。读取 XSTS 用户哈希。当前代码在缺少 xid 时传空串，需用真实账号核对新版启动参数。
 4. 用 `XBL3.0 x=<uhs>;<xsts-token>` 调用 Minecraft `login_with_xbox`，得到 Minecraft access token。
 5. 请求 `entitlements/mcstore`，当前代码仅检查 HTTP 状态。随后从 `minecraft/profile` 取得角色 UUID 和名称。仅当角色接口返回 404 时查询 `entitlements/license`。有效列表含 `game_minecraft` 表示有许可但未建角色，否则提示缺少许可。建议将字段缺失、响应格式错误、403 和网络故障单独报告，避免误判为未购买。
 6. 角色资料成功后生成启动参数，包括 `auth_player_name`、无连字符 UUID、Minecraft access token、`user_type=msa`、`clientid` 和 `auth_xuid`。
-7. access token 只保留短期会话。用户选择记住账号时，仅把 refresh token 放入系统凭据库。下次启动按客户端 ID 和角色 UUID 取出 refresh token 并重复第 3 至 6 步。
+7. access token 只保留短期会话。默认仅把 refresh token 放入系统凭据库。下次启动按客户端 ID 和角色 UUID 取出 refresh token 并重复第 3 至 6 步。
 
-当前 [account.rs](../crates/launcher-core/src/account.rs) 已实现上述网络交换、凭据操作与参数生成。浏览器打开、登录展示和重启恢复仍需桌面端调度。核心已支持设备码轮询，并对取消、设备码过期、授权拒绝、XSTS 错误、缺少购买资格和未创建角色进行了区分。HMCL（提交 `2ab99ebef`）的对应参考为 `HMCLCore/src/main/java/org/jackhuang/hmcl/auth/microsoft/MicrosoftService.java`。
+当前 [account.rs](../crates/launcher-core/src/account.rs) 已实现上述网络交换、凭据操作与参数生成。核心已支持设备码轮询，并对取消、设备码过期、授权拒绝、XSTS 错误、缺少购买资格和未创建角色进行了区分。HMCL（提交 `2ab99ebef`）的对应参考为 `HMCLCore/src/main/java/org/jackhuang/hmcl/auth/microsoft/MicrosoftService.java`。
 
-HMCL 还把常见 XSTS `XErr` 单独解释为缺少 Xbox 账号（2148916233）和儿童账号限制（2148916238）。当前 Rust 层保留数值错误，桌面层应在收到这些数值时给出对应的处理建议，同时保留未知数值以便诊断。
+HMCL 还把常见 XSTS `XErr` 单独解释为缺少 Xbox 账号（2148916233）和儿童账号限制（2148916238）。当前 Rust 层保留数值错误，桌面层已针对这两个数值给出处理建议。
 
-## 接入前的项目缺口
+## 持久化与恢复要求
 
-- `apps/desktop/src/game.rs` 仍固定调用 `Account::offline`，正版账号尚未进入启动请求。
-- 登录页需要保存账号列表、当前角色和登录中状态，并把取消令牌连接到设备码轮询。
-- 需要提供刷新、删除凭据和重新选择角色的操作。启动前应检查会话过期并刷新。
-- `minecraft/profile` 的皮肤和披风尚未建模。皮肤上传属于独立功能，不能由登录自动推断。
-- Microsoft 登录、刷新、凭据库不可用和启动参数生成均缺少独立测试。
-- 目前客户端 ID 由调用方传入。发布配置必须使用已在 Microsoft 门户注册的公共客户端 ID，不能在代码中伪造或记录令牌。
+依据[项目架构](architecture.md)、[微软设备码流程](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code)和[刷新令牌说明](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)，建议采用以下边界。
+
+| 位置 | 内容和约束 |
+| --- | --- |
+| 启动器用户配置 | 文件名按客户端 ID 隔离，带格式版本的 JSON 只记录角色 UUID 和模式。显示名从服务器重新获取 |
+| 系统凭据库 | 沿用服务名 `CosyLauncher/Microsoft/{client_id}`，条目名为角色 UUID，仅存 Microsoft refresh token。运行时覆盖客户端 ID 后禁止跨应用复用 |
+| 进程内 | 设备码、Microsoft、Xbox、XSTS 和 Minecraft 短期令牌及会话到期时间。禁止写入配置、日志或崩溃报告。不要序列化进程内的 `Instant` |
+
+凭据库的 crate 选型、Windows 本机保存、兼容与异常处理详见[系统凭据库读写调查](credential-storage.md)。
+
+### 生命周期与验收用例
+
+1. **首次保存**。校验角色与启动凭据后，以离线模式原子写入初始索引，保存刷新令牌后再切换为正版模式。写入失败时提示仅本次使用，禁止明文回退。损坏或未知版本的索引不得静默覆盖。
+2. **重启恢复**。读取索引后在线刷新，重新完成 Xbox、XSTS、Minecraft 和角色查询。成功后才可正版启动，不弹浏览器。UUID 不符时拒绝使用和覆盖。恢复期间禁止重复启动。
+3. **续期**。沿用核心提前 60 秒判过期的规则。刷新返回新 refresh token 时替换旧值，没有新值时保留原值。微软说明换新不会自动撤销旧值。验证轮换后再次重启可用，下游服务失败或取消时不主动清空原凭据。
+4. **异常恢复**。凭据不存在或刷新明确返回 `invalid_grant` 时引导重新授权。凭据库锁定、断网、超时、限流和服务故障保留索引与凭据并允许重试。403 单独报告访问被拒绝。禁止失败后自动改用离线身份或反复打开浏览器。
+5. **切换与移除**。切离线保留正版授权。关闭应用清空内存会话。忘记账号应停止恢复、清除本地会话、删除系统凭据和索引，重复删除视为成功。删除失败保留可重试记录并禁用自动恢复，重启也不能自动登录。忘记本机账号不会退出系统浏览器或撤销微软端授权。
+
+### HMCL 对照
+
+只读参考 HMCL `2ab99ebef`。HMCLCore 的 `MicrosoftAccountFactory.fromStorage` 和 `MicrosoftSession` 分开读取角色元数据与私有会话，后者包含访问令牌和刷新令牌。`MicrosoftAccount` 校验会话并在需要时调用 `MicrosoftService.refresh` 重建认证链。桌面端 `setting/Accounts.java` 通过账号 ID 恢复选择。CosyLauncher 可沿用稳定标识与刷新流程，按本项目约定只持久化刷新令牌，因此冷启动无法仅靠本地缓存完成正版认证。
 
 ## 发布前验证
 
@@ -45,33 +58,18 @@ HMCL 还把常见 XSTS `XErr` 单独解释为缺少 Xbox 账号（2148916233）�
 | `azalea-auth 0.17.0+mc26.4` | Mojang Authlib 风格登录、设备码和缓存 | MIT，默认使用 ~/.minecraft/azalea-auth.json 文件缓存 | 可作为 MIT 许可的备用方案。接入需禁用文件缓存并对接系统凭据库 |
 | `oauth2 5.0` | 类型化 OAuth2、设备码和 PKCE 请求 | MIT/Apache-2.0 | 可替换现有手写 OAuth 请求。它不会实现 Xbox、XSTS 或 Minecraft Profile |
 | `reqwest 0.12` | HTTPS、JSON、超时、Rustls | MIT/Apache-2.0 | 继续复用现有客户端，并保持 HTTPS、超时和禁止自动重定向 |
-| `keyring 4` | Windows、macOS、Linux 系统凭据库 | MIT/Apache-2.0 | 继续使用。桌面环境没有凭据服务时应给出可恢复错误 |
+| `keyring 4` | Windows、macOS、Linux 系统凭据库 | MIT/Apache-2.0 | 保留 `v1` 便捷封装及原有文本凭据格式 |
 | `zeroize 1` | 令牌离开作用域时清零 | MIT/Apache-2.0 | 继续用于 access token、refresh token 和设备码 |
 | `open 5` | 调用系统默认浏览器 | MIT | 作为设备码页面的便捷打开动作，失败时仍显示 URL 和用户码 |
 | `wiremock 0.6` | HTTP mock server | MIT/Apache-2.0 | 为每个认证阶段和错误响应写隔离测试 |
 
 参考 [minecraft-auth](https://docs.rs/crate/minecraft-auth/0.1.1)、[azalea-auth](https://docs.rs/crate/azalea-auth/0.17.0+mc26.4)、[oauth2](https://docs.rs/oauth2/5.0.0/oauth2/)、[keyring](https://docs.rs/keyring/4.2.0/keyring/)、[open](https://docs.rs/open/5.4.5/open/) 和 [wiremock](https://docs.rs/wiremock/0.6.5/wiremock/)。候选库按发布包和文档比较，未做集成试跑。
 
-## 接入顺序
+## 实现与测试
 
-1. 把 `Request` 的 `player` 替换为已解析的 `Account`，或在桌面层先解析账号 ID，再由核心刷新会话。
-2. 增加 `AccountStore`，只存非敏感元数据；refresh token 继续由 `keyring` 管理。JSON 中不得出现 access token 或 refresh token。
-3. 由账号索引列出已记住的账号，接入现有 `Microsoft::refresh` 和 `forget`，以及设备码登录的进度事件。
-4. 将账号错误映射为可操作文案。购买资格缺失、Xbox 家庭账户限制、没有 Java 角色和网络失败需要分别处理。
-5. 为成功链路、授权等待、取消、过期、XSTS `XErr`、无购买资格、无角色和凭据库失败增加 mock 测试。
-6. 最后加入皮肤读取和上传 API。启动功能只依赖角色 UUID、名称和令牌，皮肤失败不应阻止游戏启动。
-
-## 启动与异常处理
-
-- [session.rs](../apps/desktop/src/ui/session.rs) 当前只传演示昵称。建议按账号类型和稳定标识选择会话，禁止用显示名或 `user_type` 推断登录模式，当前离线账号同样会生成 `msa`。正版失败时保持原选择，避免静默切换离线 UUID。
-- 按[架构](architecture.md)由 GPUI 管理请求编号，Tokio 执行登录。同一账号合并并发刷新，切换账号后忽略迟到结果。取消时还需处理已开始的凭据写入，避免删除后重新写回。
-- [Installer::prepare](../crates/launcher-core/src/install.rs) 先修复文件，后调用 `Account::parameters`。保留最后一次过期检查，若修复期间失效，建议在修复完成后刷新一次并重新生成计划。未记住且没有可用刷新凭据时要求重新授权。认证失败应单独映射，避免落入 `Failure::Files`。
-- 区分刷新授权失效、凭据不存在、凭据服务锁定和临时断网。仅在授权失效或缺失时要求重新登录。凭据库不可用时可提供仅本次使用，禁止明文回退。验证刷新返回不同 UUID 时拒绝覆盖，以及令牌轮换后重启恢复。
-- 测试可注入传输层和内存凭据库，生产继续限制 HTTPS 并拒绝重定向。覆盖等待、降速、取消、许可列表损坏、角色不匹配、启动参数脱敏及修复中会话过期。三端另测 Windows Credential Manager、macOS Keychain 和 Linux Secret Service。
-
-## 规范与安全边界
-
-启动页的“正版 / 离线”切换应对应真实账号状态。离线账号仍使用 `OfflinePlayer:<name>` UUID 规则。[UI 参考](ui/launch.md)仅记录了入口和已登录展示，最终设计待确认，未确认登录弹窗、账号列表和错误弹窗，因此这些界面应在规范补充后实现。认证日志必须排除令牌、完整启动参数、设备码和个人资料原文。
+- [LoginStore](../crates/launcher-core/src/account/saved.rs) 管理单账号索引和恢复流程。测试通过临时目录及模拟写入、删除、刷新来验证重启、续期、角色不匹配、令牌轮换和删除中断。可用 `cargo test -p launcher-core --locked system_keyring_round_trip -- --ignored` 单独验证真实系统凭据库，使用随机客户端和角色 UUID 及合成数据。
+- [登录状态](../apps/desktop/src/ui/login.rs) 串行执行当前进程的登录操作，切换模式时取消旧计时器并忽略迟到结果。多个启动器进程之间没有互斥。
+- [启动调度](../apps/desktop/src/ui/session.rs) 在启动前检查过期。若修复文件期间过期，自动续期并用原启动请求重试一次。已启动的游戏进程不会被注入新令牌。
 
 ## 长期验收标准
 

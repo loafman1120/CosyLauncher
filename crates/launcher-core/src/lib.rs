@@ -10,9 +10,11 @@ pub mod install;
 pub mod java;
 pub mod modpack;
 mod optifine;
+pub mod platform;
 pub mod version;
 pub use tokio_util::sync::CancellationToken;
 pub mod files;
+pub mod image;
 pub mod launch;
 pub mod manifest;
 pub mod repository;
@@ -47,6 +49,8 @@ pub enum Error {
     Http(#[source] reqwest::Error),
     #[error("authentication failed during {0}")]
     Auth(&'static str),
+    #[error("HTTP 403 during {0:?}")]
+    AuthForbidden(account::AuthStage),
     #[error("Xbox authorization failed ({0})")]
     Xbox(u64),
     #[error("system credential storage unavailable")]
@@ -61,6 +65,10 @@ pub enum Error {
     Processor(Option<i32>),
     #[error("invalid NBT data")]
     Nbt(#[from] fastnbt::error::Error),
+    #[error("invalid image data")]
+    Image(#[source] ::image::ImageError),
+    #[error("encoded image exceeds the {0}-byte limit")]
+    ImageTooLarge(usize),
 }
 pub type Result<T> = std::result::Result<T, Error>;
 impl From<reqwest::Error> for Error {

@@ -15,6 +15,7 @@ use tokio::{
     time::sleep,
 };
 
+#[derive(Clone)]
 pub struct Transfer {
     pub path: PathBuf,
     pub urls: Vec<String>,
@@ -152,7 +153,7 @@ impl Downloader {
                 let Some(job) = pending.next() else { break };
                 let network = self.clone();
                 let token = cancel.clone();
-                workers.spawn(async move { network.transfer(&job, &token).await });
+                workers.spawn(async move { network.transfer(&job, &token, false).await });
             }
             let Some(result) = workers.join_next().await else {
                 return Ok(());
@@ -167,12 +168,27 @@ impl Downloader {
         if let Some(stats) = &self.stats {
             stats.send_modify(|s| s.planned += 1);
         }
-        self.transfer(job, cancel).await
+        self.transfer(job, cancel, false).await
     }
-    async fn transfer(&self, job: &Transfer, cancel: &CancellationToken) -> Result<()> {
+    /// User-selected community files must never replace an existing download.
+    pub async fn fetch_new(&self, job: &Transfer, cancel: &CancellationToken) -> Result<()> {
+        if let Some(stats) = &self.stats {
+            stats.send_modify(|s| s.planned += 1);
+        }
+        self.transfer(job, cancel, true).await
+    }
+    async fn transfer(
+        &self,
+        job: &Transfer,
+        cancel: &CancellationToken,
+        create_only: bool,
+    ) -> Result<()> {
         let work = async {
             let _slot = self.slots.acquire().await.map_err(|_| Error::Cancelled)?;
-            let cached = job.cached().await?;
+            if create_only && fs::try_exists(&job.path).await? {
+                return Err(Error::Conflict(vec![job.path.clone()]));
+            }
+            let cached = !create_only && job.cached().await?;
             if !cached {
                 if self.http.is_none() {
                     return Err(Error::Integrity(job.path.clone()));
@@ -190,7 +206,11 @@ impl Downloader {
                                 if cancel.is_cancelled() {
                                     return Err(Error::Cancelled);
                                 }
-                                tmp.persist(&job.path).map_err(|e| e.error)?;
+                                if create_only {
+                                    tmp.persist_noclobber(&job.path).map_err(|e| e.error)?;
+                                } else {
+                                    tmp.persist(&job.path).map_err(|e| e.error)?;
+                                }
                                 break 'rounds;
                             }
                             Err(e @ (Error::Http(_) | Error::Integrity(_))) => last = e,

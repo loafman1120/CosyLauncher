@@ -3,6 +3,7 @@ mod catalog;
 mod demo;
 mod discovery;
 mod game;
+mod i18n;
 mod ui;
 mod widgets;
 use demo::Demo;
@@ -25,10 +26,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 titlebar: None,
                 ..Default::default()
             };
-            tracing::info!("启动 CosyLauncher");
-            cx.open_window(options, |window, cx| {
-                window.set_window_title("CosyLauncher");
-                cx.new(|cx| Launcher::start(demo, cx))
+            let Ok(i18n) = i18n::I18n::new() else {
+                tracing::error!("failed to load embedded translation resources");
+                return;
+            };
+            tracing::info!(locale = i18n.locale().language_tag(), "启动 CosyLauncher");
+            cx.open_window(options, move |window, cx| {
+                let title = i18n.text(i18n::MessageId::AppTitle);
+                window.set_window_title(&title);
+                cx.new(|cx| Launcher::start(demo, i18n, cx))
             })
             .detach_and_log_err(cx);
             cx.activate(true);

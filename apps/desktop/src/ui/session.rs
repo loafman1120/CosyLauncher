@@ -39,7 +39,11 @@ impl Session {
 
 impl Launcher {
     pub(super) fn launch_game(&mut self, cx: &mut Cx) {
-        if !self.login.ready() || self.session.busy() || self.vanilla.installing() {
+        if !self.login.ready()
+            || self.session.busy()
+            || self.vanilla.installing()
+            || self.community.downloading()
+        {
             return;
         }
         let (Some(root), Some(item)) = (self.catalog.directory(), self.catalog.current()) else {
@@ -50,18 +54,22 @@ impl Launcher {
             cx.notify();
             return;
         };
-        if account.is_expired() {
-            self.login.expired();
-            cx.notify();
-            return;
-        }
         let request = Request {
             root: root.to_owned(),
             version: item.name.clone(),
             account,
             isolation: launcher_core::launch::Isolation::default(),
         };
-        self.session = Session::Preparing(item.name.clone());
+        if request.account.is_expired() {
+            self.renew_for_launch(request, cx);
+        } else {
+            self.start_game(request, false, cx);
+        }
+    }
+
+    pub(super) fn start_game(&mut self, request: Request, renewed: bool, cx: &mut Cx) {
+        self.session = Session::Preparing(request.version.clone());
+        let retry = (!renewed).then(|| request.clone());
         cx.notify();
         let start = tokio::spawn(request.start());
         cx.spawn(async move |this, cx| {
@@ -82,11 +90,18 @@ impl Launcher {
                 app.session = match result {
                     Ok(()) => Session::Idle,
                     Err(Failure::Expired) => {
-                        app.login.expired();
+                        if let Some(request) = retry {
+                            app.session = Session::Idle;
+                            app.renew_for_launch(request, cx);
+                            return;
+                        }
                         Session::Failed(Failure::Expired)
                     }
                     Err(error) => Session::Failed(error),
                 };
+                if matches!(app.session, Session::Idle) {
+                    app.renew_if_expired(cx);
+                }
                 cx.notify();
             });
         })

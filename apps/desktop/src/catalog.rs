@@ -15,6 +15,15 @@ enum State {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogNotice {
+    MissingDirectory,
+    Loading,
+    Failed,
+    Issues(usize),
+    Empty,
+}
+
 impl Catalog {
     pub fn new(directory: Option<PathBuf>) -> Self {
         let state = if directory.is_some() {
@@ -63,16 +72,13 @@ impl Catalog {
         self.selected = index;
         true
     }
-    pub fn notice(&self) -> Option<String> {
+    pub fn notice(&self) -> Option<CatalogNotice> {
         match &self.state {
-            State::MissingDirectory => Some("无法定位默认游戏目录".into()),
-            State::Loading => Some("正在查找游戏版本…".into()),
-            State::Failed => Some("无法读取游戏目录".into()),
-            State::Ready(report) if report.issues > 0 => Some(format!(
-                "扫描发现 {} 个问题，部分版本可能无法显示",
-                report.issues
-            )),
-            State::Ready(report) if report.versions.is_empty() => Some("未找到游戏版本".into()),
+            State::MissingDirectory => Some(CatalogNotice::MissingDirectory),
+            State::Loading => Some(CatalogNotice::Loading),
+            State::Failed => Some(CatalogNotice::Failed),
+            State::Ready(report) if report.issues > 0 => Some(CatalogNotice::Issues(report.issues)),
+            State::Ready(report) if report.versions.is_empty() => Some(CatalogNotice::Empty),
             State::Ready(_) => None,
         }
     }

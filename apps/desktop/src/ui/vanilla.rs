@@ -94,7 +94,7 @@ impl Launcher {
     }
 
     fn install_vanilla(&mut self, index: usize, cx: &mut Cx) {
-        if self.session.busy() || self.vanilla.installing() {
+        if self.session.busy() || self.vanilla.installing() || self.community.downloading() {
             return;
         }
         let (Some(root), Some(release), Some(network)) = (
@@ -123,7 +123,7 @@ impl Launcher {
                 network: &network,
                 cancel: &cancel,
             };
-            installer.vanilla(&release, &Platform::host("")).await?;
+            installer.vanilla(&release, &Platform::current()).await?;
             let refresh = tokio::task::spawn_blocking(move || discovery::scan(&root))
                 .await
                 .map_err(Error::from)
@@ -262,7 +262,10 @@ impl Launcher {
             other => other,
         };
         let installed = self.catalog.items().iter().any(|v| v.name == release.id);
-        let enabled = !installed && !self.session.busy() && !self.vanilla.installing();
+        let enabled = !installed
+            && !self.session.busy()
+            && !self.vanilla.installing()
+            && !self.community.downloading();
         let date = release.release_time.split('T').next().unwrap_or_default();
         row()
             .h(px(56.))

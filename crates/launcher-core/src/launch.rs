@@ -70,6 +70,7 @@ impl LaunchPlan {
             .stdout(std::process::Stdio::inherit())
             .stderr(std::process::Stdio::inherit())
             .envs(&self.environment)
+            .env_remove("COSY_CURSEFORGE_API_KEY")
             .args(&self.args)
             .spawn()?)
     }

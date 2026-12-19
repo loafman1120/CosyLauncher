@@ -51,6 +51,7 @@ impl Installer<'_> {
             )
             .await?;
             let mut cmd = tokio::process::Command::new(java);
+            cmd.env_remove("COSY_CURSEFORGE_API_KEY");
             cmd.kill_on_drop(true)
                 .current_dir(stage.path())
                 .arg("-cp")

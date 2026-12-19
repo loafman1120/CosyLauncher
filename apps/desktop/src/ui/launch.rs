@@ -1,13 +1,28 @@
 use super::{Cx, Launcher, Page, link};
+use crate::catalog::CatalogNotice;
+use crate::i18n::MessageId;
 use crate::widgets::*;
 use gpui::{prelude::*, *};
 use launcher_core::InstanceSummary;
 impl Launcher {
+    fn catalog_notice(&self, notice: CatalogNotice) -> String {
+        match notice {
+            CatalogNotice::MissingDirectory => self.i18n.text(MessageId::CatalogMissingDirectory),
+            CatalogNotice::Loading => self.i18n.text(MessageId::CatalogLoading),
+            CatalogNotice::Failed => self.i18n.text(MessageId::CatalogFailed),
+            CatalogNotice::Issues(count) => self.i18n.text_count(MessageId::CatalogIssues, count),
+            CatalogNotice::Empty => self.i18n.text(MessageId::CatalogEmpty),
+        }
+    }
     pub(super) fn home(&self, cx: &Cx) -> Div {
         let current = self.catalog.current();
         let subtitle = match current {
             Some(item) => format!("{} · {}", item.name, item.game_version),
-            None => self.catalog.notice().unwrap_or_default(),
+            None => self
+                .catalog
+                .notice()
+                .map(|notice| self.catalog_notice(notice))
+                .unwrap_or_default(),
         };
         let settings = button("版本设置").flex_1();
         let settings = if current.is_some() {
@@ -35,7 +50,8 @@ impl Launcher {
                 self.login.ready()
                     && current.is_some()
                     && !self.session.busy()
-                    && !self.vanilla.installing(),
+                    && !self.vanilla.installing()
+                    && !self.community.downloading(),
                 |s| {
                     s.cursor_pointer()
                         .border_color(rgb(BLUE))
@@ -144,7 +160,7 @@ impl Launcher {
         div().flex().size_full().child(side).child(
             content("versions-list")
                 .when_some(self.catalog.notice(), |s, notice| {
-                    s.child(card().child(small(notice)))
+                    s.child(card().child(small(self.catalog_notice(notice))))
                 })
                 .when(!self.catalog.items().is_empty(), |s| s.child(list)),
         )

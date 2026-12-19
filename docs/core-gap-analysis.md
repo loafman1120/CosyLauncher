@@ -1,188 +1,173 @@
-# CosyLauncher 与 HMCLCore 功能差距
+# CosyLauncher Core 与 HMCLCore 功能差距
 
-## 调查范围
+## 重新审计范围
 
-本报告对照 CosyLauncher 的 `crates/launcher-core` 与 HMCL 的 `HMCLCore`。参考 HMCL 提交为 `2ab99ebef`。当前目录清点得到 HMCLCore 约 437 个 Java 源文件和 57 个测试类，CosyLauncher 核心有 21 个 Rust 源文件，核心测试数量为 0。
+本报告重新对照 CosyLauncher `crates/launcher-core` 与 HMCL `HMCLCore` 的全部 Java 功能包、测试和主要资源。
 
-本报告只记录核心功能，不包含 GPUI 页面设计。CosyLauncher 工作区已有未提交修改 `apps/desktop/src/game.rs`，本次调查没有修改该文件。
+- CosyLauncher 审计基线为提交 `e73e598`
+- HMCL 审计基线为提交 `2ab99ebef`
+- HMCLCore 有 437 个 Java 源文件、33 个主要资源文件和 57 个测试类
+- CosyLauncher 核心有 26 个 Rust 源文件和 9 个测试函数
 
-## 已覆盖的基础能力
+“已实现”表示核心有可以调用的实现。“部分实现”表示只有解析、基础路径或单一服务流程，不能等同于 HMCL 的完整能力。“未实现”表示目前没有对应核心模块。
 
-- 游戏目录扫描、版本清单解析、基础继承和 patches 合并
-- 原版、Fabric、Quilt、Legacy Fabric 和 LiteLoader 的基础安装入口
-- Forge、NeoForge 和 OptiFine 安装器的基础处理
-- 客户端、资产、库文件和原生库的下载与校验
-- 离线账号、Microsoft 设备码登录和基础 Yggdrasil 登录
-- Java 本机发现和 Mojang Runtime 安装
-- 启动参数生成和 Java 进程启动
-- Mod 元数据识别、Mod 文件启用和禁用
-- Modrinth、CurseForge、MultiMC、MCBBS 和 Server 整合包的基础识别
-- 整合包文件导入、组件需求解析和 Modrinth 导出
-- 世界信息、`servers.dat` 和部分 Schematic/NBT 数据读取
-- 少量常见启动错误分类
+## 总体结论
 
-相关实现主要位于 `crates/launcher-core/src/repository.rs`、`manifest.rs`、`install.rs`、`forge.rs`、`launch.rs`、`account.rs`、`java.rs`、`modpack/` 和 `addon.rs`。
+CosyLauncher 已经完成现代 Minecraft 版本的基础骨架，包括版本扫描、清单合并、文件修复、原版和部分加载器安装、账号登录、Java 发现、启动计划、整合包导入、社区目录查询和部分平台硬件探测。
 
-## 主要缺口
+与整个 HMCLCore 相比，仍然缺少四类关键能力：
 
-### 游戏清单和版本兼容
+1. 游戏清单标准化和历史版本兼容
+2. 下载缓存、依赖任务和可恢复任务体系
+3. Mod、资源包、数据包和整合包的完整生命周期
+4. 账号扩展、平台工具、通用基础设施和大量测试
 
-CosyLauncher 的清单合并可以处理标准现代版本，但还没有 HMCL 的完整标准化和历史版本兼容层。缺少的内容包括：
+## 按 HMCLCore 包的对照
 
-- `LaunchManifestNormalizer` 的旧版 LaunchWrapper、ModLauncher 和 BootstrapLauncher 修复
-- 重复 ASM 库、旧库替换和 successor 处理
-- 完整的 Java 版本约束
-- Cleanroom 支持
-- 旧版 Forge、OptiFine 和遗留启动参数兼容
-- 多层 patch 的完整元数据合并和冲突处理
+### `addon`，部分实现
 
-HMCL 参考文件包括 `HMCLCore/src/main/java/org/jackhuang/hmcl/game/LaunchManifestNormalizer.java`、`JavaVersionConstraint.java` 和 `GameInstancePatch.java`。
+CosyLauncher 已有 Fabric、Quilt、Forge、NeoForge 和部分 LiteLoader 元数据识别，Mod 文件启用和禁用，以及 Modrinth、CurseForge 社区项目和文件搜索。社区层也已区分 Mod、整合包、数据包、资源包和 Shader。
 
-### 启动器和进程管理
+仍缺少本地 Mod 管理器和统一本地条目模型，完整 Fabric、Forge 新旧版、LiteMod、Quilt、`pack.mcmeta` 元数据模型，Mod 依赖和冲突分析，更新检查、批量更新和回滚，ResourcePack 与 DataPack 生命周期，远程项目和本地文件关联，以及项目详情、变更记录和依赖解析。
 
-当前启动流程主要生成参数并启动进程。HMCL 还提供以下能力：
+参考 HMCL `addon/LocalAddonManager.java`、`addon/mod/ModManager.java`、`addon/resourcepack/ResourcePackManager.java`、`addon/datapack/DataPack.java`、`addon/update/AddonUpdates.java`。
 
-- 原生库解压和生命周期管理
-- JVM 默认参数、内存和 GC 策略
-- 代理、Quick Play、服务器和世界参数
-- 命令长度限制处理
-- Log4j 配置提取和修复
-- 环境变量生成、启动脚本和进程优先级
-- stdout/stderr 转发、退出等待和运行时事件
-- 崩溃报告和游戏 dump
+### `auth`，部分实现
 
-参考 `HMCLCore/src/main/java/org/jackhuang/hmcl/launch/DefaultLauncher.java`、`ExitWaiter.java`、`StreamPump.java` 和 `game/GameDumpGenerator.java`。
+CosyLauncher 已有离线账号、Microsoft 设备码登录、凭据库刷新、Yggdrasil 登录、角色列表和 authlib-agent 参数注入。
 
-### 下载、缓存和任务体系
+仍缺少统一账号工厂和角色选择抽象，细粒度账号异常，Microsoft 皮肤、披风、纹理读取和上传，完整 Yggdrasil Profile/Texture/Property 处理，Authlib Injector 服务发现、下载、解压和缓存，以及多账号列表管理和离线皮肤标准化。
 
-CosyLauncher 的 `Downloader` 已支持并发、重试、临时文件和校验，但还缺少：
+参考 HMCL `auth/microsoft/`、`auth/authlibinjector/`、`auth/yggdrasil/` 和 `auth/offline/`。
 
-- 独立缓存仓库和库索引
-- 依赖任务图和可恢复任务
-- 下载暂停、续传和 Range 请求
-- 组件完成度检查
-- 下载候选和镜像策略
-- Forge 专用缓存
-- 细粒度下载任务事件和失败分类
+### `download`，部分实现
 
-参考 `download/DefaultCacheRepository.java`、`DefaultDependencyManager.java`、`DownloadCandidates.java`、`task/FileDownloadTask.java` 和 `game/GameVerificationFixTask.java`。
+CosyLauncher 已有并发下载、重试、取消、有界进度、下载统计、临时文件、大小和 SHA-1/SHA-256/SHA-512 校验，以及多 URL 顺序尝试。
 
-### Mod、资源包和数据包
+仍缺少 HMCL 的缓存仓库和库索引，下载候选与镜像优先级，依赖任务图，任务状态和持久化任务，HTTP Range/ETag 续传，游戏/组件/补丁完成度检查，Forge 专用缓存和统一下载异常体系。
 
-当前 `addon.rs` 主要覆盖 Mod 识别和文件启停。缺少：
+HMCL 的 `FetchTask` 已实现 Range、ETag 和部分内容恢复。参考 `download/DefaultCacheRepository.java`、`DefaultDependencyManager.java`、`DownloadCandidate.java`、`DownloadCandidates.java`、`task/FileDownloadTask.java`、`task/FetchTask.java`。
 
-- LiteMod 和完整 `pack.mcmeta` 识别
-- DataPack 管理
-- ResourcePack 管理、版本兼容和排序
-- Mod 依赖、冲突和更新检查
-- Modrinth 与 CurseForge 的完整项目、版本和依赖查询
-- 本地文件与远程项目关联
+### `event`，未实现
 
-参考 `addon/LocalAddonManager.java`、`addon/mod/ModManager.java`、`addon/resourcepack/ResourcePackManager.java`、`addon/datapack/DataPack.java` 和 `addon/update/AddonUpdates.java`。
+HMCL 有事件对象、事件管理器和事件优先级。CosyLauncher 目前只有下载进度通道和少量 watch 状态，没有统一事件总线、订阅生命周期、优先级或跨任务事件模型。
 
-### 加载器和安装器
+参考 HMCL `event/Event.java`、`EventManager.java`、`EventPriority.java`。
 
-`install::Loader` 当前只有 Fabric、Quilt 和 Legacy Fabric。Forge 与 NeoForge 需要另行传入安装器。以下能力仍不完整：
+### `game`，部分实现
 
-- Fabric、Quilt 和 Legacy Fabric API 安装
-- NeoForge 官方版本列表和安装任务
-- Cleanroom 安装
-- LiteLoader 远程版本查询
-- Forge 新旧版本安装任务的完整差异
-- 安装中断恢复、重复安装修复和结果验证
+CosyLauncher 已有版本仓库扫描、清单解析、继承和 patch 合并、库依赖筛选、资产索引、启动参数、基础隔离策略和崩溃原因初步分析。文件层已经包含若干库 successor 替换规则。
 
-参考 `download/fabric/`、`quilt/`、`legacyfabric/`、`neoforge/`、`cleanroom/`、`forge/`、`liteloader/` 和 `optifine/`。
+仍缺少 `LaunchManifestNormalizer` 的完整 LaunchWrapper、ModLauncher 和 BootstrapLauncher 修复，完整 Java 版本约束，实例草稿/提交/回滚/重命名，版本组件分析，Quick Play、代理、渲染器和进程优先级模型，世界完整管理，游戏 dump，Cleanroom 和更多遗留版本兼容逻辑。
 
-### 整合包
+参考 HMCL `game/DefaultGameRepository.java`、`DefaultGameRepositoryDraft.java`、`DefaultGameInstance.java`、`LaunchManifestNormalizer.java`、`JavaVersionConstraint.java`、`GameComponentAnalyzer.java`、`GameDumpGenerator.java`。
 
-当前实现可以读取多种 manifest，并将文件导入新目录。下列 HMCL 能力还没有完整覆盖：
+### `image`，未实现
 
-- MultiMC 自定义 patch 和实例配置合并
-- CurseForge 远程安装、可选文件和项目缓存
-- MCBBS 整合包完整安装与导出
-- Server Modpack 远程同步、本地安装与导出
-- 整合包更新任务、备份和失败回滚
-- 依赖变更分析和多加载器组合
+HMCL 有统一图片加载器，负责本地和远程图片读取、缓存、格式处理和失败回退。CosyLauncher 没有核心图片加载 API，账号皮肤、世界图标、资源包图标和 Mod 图标不能通过核心统一处理。
 
-参考 `modpack/ModpackInstallTask.java`、`ModpackUpdateTask.java`、`modrinth/`、`curse/`、`mcbbs/`、`multimc/` 和 `server/`。
+参考 HMCL `image/ImageLoader.java`。
 
-### 账号、皮肤和 Authlib Injector
+### `java`，部分实现
 
-现有账号流程覆盖常见登录路径，但缺少：
+CosyLauncher 已有 Java Home 检查、版本提取、系统路径扫描、架构字段和 Mojang Runtime 安装。
 
-- 角色选择和细粒度账号异常
-- Microsoft 皮肤、披风和皮肤上传
-- 完整 Yggdrasil Profile、Texture 和 Property 处理
-- Authlib Injector 的自动发现、下载、解压和版本管理
-- 多账号统一持久化管理
+仍缺少 JavaRepository 的统一 Java 列表和持久化，Disco Java API、多发行版和 Java 包类型，下载候选与平台架构匹配，Java 版本约束推导，运行时缓存、修复和升级，以及各平台完整运行时目录策略。
 
-参考 `auth/microsoft/MicrosoftService.java`、`auth/authlibinjector/`、`auth/yggdrasil/` 和 `auth/offline/`。
+参考 HMCL `java/JavaRepository.java`、`download/java/disco/`、`download/java/mojang/`、`game/JavaVersionConstraint.java`。
 
-### Java 管理
+### `launch`，部分实现
 
-当前实现支持系统路径扫描和 Mojang Runtime 安装。缺少：
+CosyLauncher 已有启动目录隔离、classpath、JVM 和游戏参数展开、环境变量、原生库临时目录保持、Java 进程启动和 stdout/stderr 继承。
 
-- Disco Java API 和多发行版支持
-- 更完整的架构、平台和包类型匹配
-- Java 版本约束推导
-- Java 下载候选比较、缓存和修复
+仍缺少 HMCL 默认 JVM 参数和内存策略，命令长度限制，进程优先级、启动脚本、监控器和退出等待器，流泵和进程状态回调，Log4j 配置提取与修复，Quick Play/代理/服务器/世界/渲染器模型，完整启动异常，崩溃报告和游戏 dump。
 
-参考 `java/JavaRepository.java`、`download/java/disco/`、`download/java/mojang/` 和 `game/JavaVersionConstraint.java`。
+参考 HMCL `launch/DefaultLauncher.java`、`ExitWaiter.java`、`StreamPump.java`、`game/LaunchOptions.java`、`game/GameDumpGenerator.java`。
 
-### 世界、服务器和 Schematic
+### `modpack`，部分实现
 
-当前实现以读取为主。HMCL 还支持：
+CosyLauncher 已有 Modrinth `.mrpack` 导入、CurseForge/MultiMC/MCBBS/Server manifest 识别、文件导入、组件需求解析和 Modrinth 导出。CurseForge 导入已处理项目文件号、可选文件和 API Key 要求。
 
-- 世界锁定、重命名、删除、复制和导出
-- 世界图标、版本和兼容性检查
-- Quick Play 世界支持
-- `servers.dat` 条目图标、隐藏状态、资源包状态、编辑和删除
-- Schematic 类型区分、Litematic/Schem 专用信息和预览图
+仍缺少 MultiMC 自定义 patch 和实例配置，CurseForge 远程安装和完整导出，MCBBS 与 Server Modpack 供应商流程，整合包更新和依赖变更分析，备份、失败回滚、多加载器组合、统一元数据模型，以及服务端与客户端文件分离。
 
-参考 `game/World.java`、`server/Server.java`、`server/ServersDatFile.java`、`schematic/Schematic.java`、`LitematicFile.java` 和 `SchemFile.java`。
+参考 HMCL `modpack/ModpackInstallTask.java`、`ModpackUpdateTask.java`、`modrinth/`、`curse/`、`mcbbs/`、`multimc/`、`server/`。
 
-### 平台和通用基础设施
+### `schematic`，部分实现
 
-HMCLCore 的平台与工具层还包括 CPU、GPU、内存、操作系统、Windows 注册表、Shell Link、macOS/Linux 硬件探测、TLS 安全、ZIP/TAR 文件树、版本范围、JSON Schema、事件系统和任务执行器。CosyLauncher 目前没有对应的完整模块。
+CosyLauncher 可以读取若干 NBT 压缩结构并提取尺寸、作者、名称和原始树。
 
-## 测试差距
+仍缺少 SchematicType 类型识别，Litematic、Schem 和原版 NBT Structure 专用模型，区域/版本/方块数量/时间信息，以及统一预览图像接口。
 
-CosyLauncher 核心目前没有测试。应优先补充：
+参考 HMCL `schematic/Schematic.java`、`LitematicFile.java`、`SchemFile.java`、`NBTStructureFile.java`。
 
-- 清单继承、patch 优先级、平台规则和损坏 JSON
-- 重复库、旧库替换和 Java 版本匹配
-- 下载校验、重试、取消和安装中断
-- Forge、NeoForge、OptiFine 和整合包导入
-- Microsoft/Yggdrasil 登录失败场景
-- Mod 元数据、路径穿越和整合包大小限制
-- 启动参数占位符和启动失败分类
-- 世界、`servers.dat` 和 NBT 数据读写
+### `server`，部分实现
 
-## 建议实现顺序
+CosyLauncher 可以读取、列出、新增和保存 `servers.dat`。
 
-### P0
+仍缺少服务器图标、隐藏状态、资源包状态，条目修改/删除/排序/去重，文件哈希和完整安全保存，地址和端口标准化，以及与 Quick Play 和实例目录的关联。
 
-1. 建立 `launcher-core` 单元测试和集成测试
-2. 完善清单标准化、Java 版本约束和旧版本启动兼容
-3. 完善原生库、进程生命周期和启动失败处理
-4. 建立下载缓存、依赖任务和修复体系
-5. 完成 Forge、NeoForge、OptiFine 的常见版本安装验证
+参考 HMCL `server/Server.java` 和 `ServersDatFile.java`。
 
-### P1
+### `task`，未实现
 
-1. 完整 Mod、ResourcePack 和 DataPack 管理
-2. 完善 Modrinth、CurseForge 项目和版本查询
-3. 实现 MultiMC patch、CurseForge、MCBBS 和 Server 整合包流程
-4. 增加整合包备份、更新和回滚
-5. 补齐 Authlib Injector、皮肤和角色管理
+CosyLauncher 使用 Tokio、取消令牌、下载通道和 `spawn_blocking`，但没有 HMCL 的通用任务层。缺少 Task、TaskExecutor、调度器、子任务依赖、任务事件、任务监听器、缓存任务、进度聚合、失败传播和 UI/核心统一任务协议。
 
-### P2
+参考 HMCL `task/Task.java`、`TaskExecutor.java`、`Schedulers.java`、`TaskEvent.java`、`FileDownloadTask.java`。
 
-1. 增加 Disco Java 和完整 Java 发行版管理
-2. 增加世界管理、Schematic 类型和预览
-3. 建立 Windows、macOS、Linux 的平台硬件能力
-4. 补齐 HMCLCore 通用网络、压缩、版本和工具模块
+### `util`，大部分未实现
 
-## 当前判断
+CosyLauncher 已有少量路径、版本比较、压缩、NBT、下载和错误工具。仍缺少 HMCL 的版本范围和 Jar 版本检测，PortablePath、HostAndPort、ServerAddress，ZIP/TAR 文件树，HTTP/TLS/HTTP Server，JSON Schema 和原始 JSON 保留，Base64/MurmurHash/Zlib，事件回调，不可变集合，日志事件，ASM、NBT、皮肤标准化和图像辅助工具。
 
-CosyLauncher 已完成基础启动器核心骨架，能够覆盖一部分现代 Minecraft 版本的扫描、下载、安装和启动。它还没有达到 HMCLCore 的兼容性、生态管理、任务体系和平台能力覆盖。当前最优先的三条链路是清单标准化与启动兼容、下载缓存与依赖任务、整合包与 Mod 生态管理。
+参考 HMCL `util/` 下的 158 个 Java 文件，重点包括 `util/io/`、`util/versioning/`、`util/gson/`、`util/platform/`、`util/tree/` 和 `util/skin/`。
+
+## 安装器对照
+
+CosyLauncher 直接公开的 `install::Loader` 仍只有 Fabric、Quilt 和 Legacy Fabric。Forge、NeoForge、OptiFine 和 LiteLoader 走独立入口。Forge 处理器已经覆盖部分新旧 profile，NeoForge 已有两个发行分支，OptiFine 已能生成 LaunchWrapper 清单。
+
+仍缺少 Fabric API、Quilt API、Legacy Fabric API、NeoForge 官方远程版本模型、Cleanroom、LiteLoader 远程版本查询、完整 Forge 新旧版本差异、安装中断恢复、重复安装修复和跨文件回滚。
+
+参考 HMCL `download/fabric/`、`quilt/`、`legacyfabric/`、`neoforge/`、`cleanroom/`、`forge/`、`liteloader/`、`optifine/`。
+
+## 平台能力对照
+
+CosyLauncher 已新增操作系统版本、CPU、显卡、内存、页面文件和 Linux/macOS/Windows 显卡探测。相比 HMCL 仍缺少 Windows 注册表完整访问、Shell Link、窗口和系统 API，macOS 设备型号/Homebrew/Objective-C 信息，Linux CPU/GPU 专用探测和 ARM SoC 识别，以及完整原生进程、命令构建和操作系统能力抽象。
+
+参考 HMCL `util/platform/`、`util/platform/windows/`、`util/platform/macos/`、`util/platform/linux/`。
+
+## 测试和资源差距
+
+CosyLauncher 核心当前有 9 个测试函数，主要覆盖账号、下载、平台供应商和 Windows 版本解析。HMCLCore 有 57 个测试类，另外还有约 92 个日志/崩溃报告等测试资源。
+
+CosyLauncher 仍缺少多层继承、patch 优先级、历史清单修复、Java 版本约束、资产/原生库、缓存/续传、加载器安装、账号失败、Mod 依赖、整合包回滚、世界/服务器/Schematic、平台失败和崩溃日志脱敏测试。
+
+HMCLCore 还有语言表、默认脚本、皮肤图片、平台数据库和测试证书等资源。CosyLauncher 没有对应的资源加载、国际化、皮肤资源和平台数据库模块。是否引入这些资源需要结合产品范围决定。
+
+## 实现优先级
+
+### P0，启动可靠性
+
+1. 建立清单标准化和历史版本兼容层
+2. 实现 Java 版本约束和完整启动参数策略
+3. 建立任务、缓存、依赖和修复模型
+4. 补齐 Forge、NeoForge、OptiFine 常见版本验证
+5. 为清单、下载、启动和安装补充失败场景测试
+
+### P1，生态完整性
+
+1. 完成 Mod、ResourcePack、DataPack 本地管理
+2. 增加 Mod 依赖、冲突、更新和回滚
+3. 完成 MultiMC、CurseForge、MCBBS 和 Server 整合包流程
+4. 增加整合包更新、备份和失败恢复
+5. 补齐 Authlib Injector、角色和皮肤能力
+
+### P2，平台和工具
+
+1. 完成 Java 多发行版和 Java 仓库
+2. 完成世界管理、Schematic 专用解析和图像加载
+3. 完成事件总线、任务框架和通用网络工具
+4. 补齐 Windows、macOS、Linux 平台 API
+5. 根据产品范围决定国际化、皮肤资源和平台数据库
+
+## 边界和判断说明
+
+本报告按 HMCLCore 的全部 Java 包做功能盘点，不要求 CosyLauncher 逐类复制 Java 设计。Rust 中已经以不同模块覆盖的能力按“已实现”或“部分实现”归类。没有实际网络授权、游戏下载、加载器安装和三平台运行验证的功能，仍按“基础实现”处理，不能视为与 HMCL 达到兼容级别。

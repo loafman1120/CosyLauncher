@@ -1,0 +1,13 @@
+app-title = CosyLauncher
+nav-home = Launch
+nav-downloads = Downloads
+nav-settings = Settings
+nav-more = More
+version-settings = Version settings
+version-selection = Select version
+catalog-missing-directory = The default game directory could not be found
+catalog-loading = Looking for game versions…
+catalog-failed = The game directory could not be read
+catalog-issues = Found { $count } issues. Some versions may be unavailable
+catalog-empty = No game versions found
+language = Language

@@ -1,13 +1,19 @@
+mod community;
 mod downloads;
+mod input;
 mod launch;
 mod login;
+mod placeholders;
 mod session;
 mod vanilla;
+use crate::i18n::{I18n, MessageId};
 use crate::{catalog::Catalog, demo::Demo, discovery, widgets::*};
 use gpui::{prelude::*, *};
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Page {
     Home,
+    Settings,
+    More,
     Versions,
     Overview,
     Vanilla,
@@ -33,11 +39,12 @@ pub(crate) struct Launcher {
     session: session::Session,
     page: Page,
     collapsed: bool,
-    filter: Option<usize>,
+    community: community::Browser,
+    pub(crate) i18n: I18n,
 }
 
 impl Launcher {
-    fn new(demo: Demo) -> Self {
+    fn new(demo: Demo, i18n: I18n) -> Self {
         Self {
             login: login::Login::default(),
             demo,
@@ -46,7 +53,8 @@ impl Launcher {
             session: session::Session::Idle,
             page: Page::Home,
             collapsed: false,
-            filter: None,
+            community: community::Browser::default(),
+            i18n,
         }
     }
 
@@ -59,8 +67,10 @@ impl Launcher {
         }
     }
 
-    pub fn start(demo: Demo, cx: &mut Cx) -> Self {
-        let app = Self::new(demo);
+    pub fn start(demo: Demo, i18n: I18n, cx: &mut Cx) -> Self {
+        let mut app = Self::new(demo, i18n);
+        app.restore_login(cx);
+        app.community.inputs = Some([cx.new(input::Input::new), cx.new(input::Input::new)]);
         if let Some(root) = app.catalog.directory().map(ToOwned::to_owned) {
             let worker = tokio::task::spawn_blocking(move || discovery::scan(&root));
             cx.spawn(async move |this, cx| {
@@ -91,7 +101,7 @@ fn link(view: Div, id: impl Into<ElementId>, page: Page, cx: &Cx) -> Stateful<Di
             if page == Page::Vanilla {
                 app.load_versions(cx);
             }
-            app.filter = None;
+            app.community.leave_detail();
             cx.notify();
         }))
 }
@@ -113,11 +123,17 @@ impl Launcher {
         if let Some(parent) = self.page.parent() {
             let title = match self.page {
                 Page::Overview => self.catalog.current().map_or_else(
-                    || "版本设置".into(),
-                    |item| format!("版本设置 - {}", item.name),
+                    || self.i18n.text(MessageId::VersionSettings),
+                    |item| {
+                        format!(
+                            "{} - {}",
+                            self.i18n.text(MessageId::VersionSettings),
+                            item.name
+                        )
+                    },
                 ),
-                Page::Detail(i) => self.demo.mods[i].name.clone(),
-                _ => "版本选择".into(),
+                Page::Detail(i) => self.community.projects[i].title.clone(),
+                _ => self.i18n.text(MessageId::VersionSelection),
             };
             bar = bar
                 .child(link(
@@ -133,7 +149,7 @@ impl Launcher {
                 .child(drag());
         } else {
             let home = self.page == Page::Home;
-            let tab = |active, label: &'static str, path: &str| {
+            let tab = |active, label: String, path: &str| {
                 center()
                     .px_3()
                     .h(px(28.))
@@ -149,22 +165,44 @@ impl Launcher {
                         .items_center()
                         .text_size(px(19.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("CosyLauncher"),
+                        .child(self.i18n.text(MessageId::AppTitle)),
                 )
                 .child(link(
-                    tab(home, "启动", "M6 3 21 12 6 21Z"),
+                    tab(home, self.i18n.text(MessageId::NavHome), "M6 3 21 12 6 21Z"),
                     "home",
                     Page::Home,
                     cx,
                 ))
                 .child(link(
-                    tab(!home, "下载", "M12 2V16M6 10 12 16 18 10M3 16V21H21V16"),
+                    tab(
+                        !home,
+                        self.i18n.text(MessageId::NavDownloads),
+                        "M12 2V16M6 10 12 16 18 10M3 16V21H21V16",
+                    ),
                     "downloads",
                     Page::Vanilla,
                     cx,
                 ))
-                .child(tab(false, "设置", GEAR).opacity(0.6))
-                .child(tab(false, "更多", GRID).opacity(0.6))
+                .child(link(
+                    tab(
+                        self.page == Page::Settings,
+                        self.i18n.text(MessageId::NavSettings),
+                        GEAR,
+                    ),
+                    "settings",
+                    Page::Settings,
+                    cx,
+                ))
+                .child(link(
+                    tab(
+                        self.page == Page::More,
+                        self.i18n.text(MessageId::NavMore),
+                        GRID,
+                    ),
+                    "more",
+                    Page::More,
+                    cx,
+                ))
                 .child(drag().mr(px(-64.)));
         }
         let control = |id: &'static str, path: &str| {
@@ -187,6 +225,8 @@ impl Render for Launcher {
     fn render(&mut self, _: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let body = match self.page {
             Page::Home => self.home(cx).into_any_element(),
+            Page::Settings => self.settings(cx).into_any_element(),
+            Page::More => self.more().into_any_element(),
             Page::Versions => self.versions(cx).into_any_element(),
             Page::Overview => self.overview().into_any_element(),
             Page::Vanilla | Page::Mods => self.downloads(cx).into_any_element(),
@@ -209,11 +249,11 @@ impl Render for Launcher {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Demo, Launcher, Page, discovery};
+    use super::{Demo, I18n, Launcher, Page, discovery};
 
     #[test]
     fn version_selection_returns_home_and_ignores_invalid_indices() {
-        let mut launcher = Launcher::new(Demo::load().unwrap());
+        let mut launcher = Launcher::new(Demo::load().unwrap(), I18n::new().unwrap());
         launcher.page = Page::Versions;
         let versions = (0..2)
             .map(|i| launcher_core::InstanceSummary {

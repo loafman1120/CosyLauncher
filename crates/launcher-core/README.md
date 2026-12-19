@@ -2,6 +2,14 @@
 
 桌面应用持有 Tokio 运行时。文件扫描、NBT 解析、压缩和本地 Mod 检查是同步操作，适合交给 `spawn_blocking`。下列接口不依赖 GPUI。
 
+## 平台信息
+
+`platform::operating_system()` 缓存系统名称、完整版本和清单匹配版本。Windows 11 的规则版本为 `10.0`，Linux 使用内核版本，macOS 使用系统版本。
+
+`platform::cpu()`、`platform::graphics_cards()` 和 `platform::memory()` 可独立调用。硬件探测是同步操作，建议在 `spawn_blocking` 中执行。容量单位为字节，未知值用 `None` 表示。显卡按适配器枚举，显存不计共享内存。Linux 通过 DRM 枚举，按需使用本地 PCI 数据库和 NVIDIA 驱动的 NVML。Windows 的活动页面文件容量与注册表配置分开返回，Linux 和 macOS 返回交换空间信息。
+
+`image::ImageLoader` 使用共享的 `reqwest::Client` 加载 PNG、JPEG、GIF、WebP 和 BMP 图片。`load_file` 与 `load_bytes` 是同步解码，`load_url` 异步请求 HTTP(S)。编码数据默认限制为 16 MiB，可通过 `with_max_bytes` 调整。`ResizeOptions` 可指定宽高、保持比例和滤镜质量。GIF 等动画只解码为单帧，解码与缩放应放到阻塞线程执行。
+
 ## 从账号到启动
 
 1. 离线账号使用 `Account::offline`，按 Java 的 `OfflinePlayer:<name>` 约定生成 UUID。Microsoft 登录使用已注册的公共客户端 ID 创建 `Microsoft`，调用 `begin` 获取验证地址和用户码，再调用 `finish` 轮询授权。选择记住账号后，系统凭据库按客户端 ID 和角色 UUID 存储刷新令牌。`refresh` 恢复会话，`forget` 删除本机凭据。
@@ -9,7 +17,7 @@
 3. 复用 `Downloader::new` 创建的客户端。构造 `Installer` 时传入游戏根目录、客户端和取消令牌。进度通过可选的有界通道投递，通道拥塞时可能丢弃事件。以异步调用返回值判定成功或失败。
 4. `catalog` 返回 Mojang 版本目录。`vanilla` 安装原版。`loader` 添加 Fabric、Legacy Fabric 或 Quilt。其他安装入口有 `forge`、`optifine`、`liteloader`。Forge 和 OptiFine 会运行 Java 代码，只使用来源可信的安装器。安装前先确认目标实例 ID 未被占用。
 5. `Repository::scan` 读取游戏根目录。检查 `diagnostics` 后用 `resolve` 获取合并视图。`Java::discover` 查找已有运行时，`Installer::runtime` 可将 Mojang 运行时安装到新目录。调用方按游戏及加载器要求选择 Java。
-6. 用 `Platform::host` 传入系统版本，按需要设置特性以及分辨率、快速启动等占位符。`launch::Isolation::{Shared, All, Modded}` 可选择共享运行目录、所有版本独立目录或仅 Modded 版本独立目录。使用 `Isolation::directory` 解析实例运行目录，再将它传给 `Installer::prepare`。共享的 libraries 和 assets 始终位于游戏根目录。
+6. 用 `Platform::current()` 自动获取清单规则所需的系统版本，或用 `Platform::host(version)` 显式指定版本，按需要设置特性以及分辨率、快速启动等占位符。`launch::Isolation::{Shared, All, Modded}` 可选择共享运行目录、所有版本独立目录或仅 Modded 版本独立目录。使用 `Isolation::directory` 解析实例运行目录，再将它传给 `Installer::prepare`。共享的 libraries 和 assets 始终位于游戏根目录。
 7. `LaunchOptions` 可额外传入 JVM 参数、游戏参数和进程环境变量，适合内存、窗口标题、Quick Play 及自定义启动器集成。`LaunchPlan::spawn` 将 stdout/stderr 继承到启动器进程，stdin 关闭。保留 `Running` 直到 `child.wait()` 返回，避免过早释放原生库目录。
 
 ## 整合包与数据
