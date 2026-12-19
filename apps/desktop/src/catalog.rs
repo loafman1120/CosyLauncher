@@ -31,6 +31,9 @@ impl Catalog {
     pub fn directory(&self) -> Option<&Path> {
         self.directory.as_deref()
     }
+    pub fn loading(&self) -> bool {
+        matches!(self.state, State::Loading)
+    }
     pub fn finish(&mut self, result: launcher_core::Result<ScanReport>) {
         self.selected = 0;
         self.state = match result {

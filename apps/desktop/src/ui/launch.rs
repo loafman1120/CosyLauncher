@@ -31,25 +31,39 @@ impl Launcher {
             .border_color(rgb(0xadc6df))
             .rounded_sm()
             .text_color(rgb(MUTED))
-            .when(current.is_some() && !self.session.busy(), |s| {
-                s.cursor_pointer()
-                    .border_color(rgb(BLUE))
-                    .text_color(rgb(BLUE))
-                    .hover(|s| s.bg(rgb(PALE)))
-                    .on_click(cx.listener(|app, _, _, cx| app.launch_game(cx)))
-            })
+            .when(
+                self.login.ready()
+                    && current.is_some()
+                    && !self.session.busy()
+                    && !self.vanilla.installing(),
+                |s| {
+                    s.cursor_pointer()
+                        .border_color(rgb(BLUE))
+                        .text_color(rgb(BLUE))
+                        .hover(|s| s.bg(rgb(PALE)))
+                        .on_click(cx.listener(|app, _, _, cx| app.launch_game(cx)))
+                },
+            )
             .child(title)
             .child(small(subtitle).max_w_full().truncate());
-        sidebar(300.).p_5()
-        .child(center().child(pill(false).text_color(rgb(MUTED)).child(icon("M12 2 21 6V12Q21 18 12 22Q3 18 3 12V6Z M8 12 11 15 16 9")).child("正版"))
-        .child(pill(true).child(icon("M4 4 20 20M7 14 5 16A3 3 0 1 0 9 20L12 17M12 7 15 4A3 3 0 1 1 20 8L18 10").text_color(rgb(WHITE))).child("离线")))
-        .child(column().flex_1().items_center().justify_center().gap_3()
-        .child(center().size(px(70.)).rounded_lg().bg(rgb(PALE)).text_color(rgb(BLUE))
-        .child(icon("M4 4H20V20H4Z M8 10V12 M16 10V12 M10 16H14").size(px(48.)).text_color(rgb(BLUE))))
-        .child(heading(self.demo.account.clone()).text_size(px(17.))))
-        .child(launch)
-        .child(row().mt_2().child(link(button("版本选择").flex_1().border_color(rgb(BLUE)).text_color(rgb(BLUE)),"versions",Page::Versions,cx))
-        .child(settings))
+        sidebar(300.)
+            .p_5()
+            .child(self.account_panel(cx))
+            .child(launch)
+            .child(
+                row()
+                    .mt_2()
+                    .child(link(
+                        button("版本选择")
+                            .flex_1()
+                            .border_color(rgb(BLUE))
+                            .text_color(rgb(BLUE)),
+                        "versions",
+                        Page::Versions,
+                        cx,
+                    ))
+                    .child(settings),
+            )
     }
 
     fn instance(item: &InstanceSummary) -> Div {

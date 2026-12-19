@@ -8,6 +8,36 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Selects which versions keep a private game working directory.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Isolation {
+    /// Use the shared game root for every version.
+    Shared,
+    /// Use `versions/<id>` for every version.
+    All,
+    /// Isolate versions with recognized mod loaders.
+    #[default]
+    Modded,
+}
+
+impl Isolation {
+    /// Resolve the working directory while keeping shared assets and libraries in `root`.
+    pub fn directory(self, root: &Path, version: &str, modded: bool) -> Result<PathBuf> {
+        if version.trim().is_empty()
+            || matches!(version, "." | "..")
+            || version.contains(['/', '\\', ':', '\0'])
+            || version.ends_with(['.', ' '])
+        {
+            return Err(Error::Invalid("version path segment"));
+        }
+        if matches!(self, Self::All) || (matches!(self, Self::Modded) && modded) {
+            Ok(root.join("versions").join(version))
+        } else {
+            Ok(root.to_owned())
+        }
+    }
+}
+
 /// Supply account and optional feature values by placeholder name, without delimiters.
 pub struct LaunchOptions<'a> {
     pub root: &'a Path,
@@ -16,6 +46,12 @@ pub struct LaunchOptions<'a> {
     pub natives: &'a Path,
     pub platform: Platform<'a>,
     pub parameters: BTreeMap<String, String>,
+    /// Additional JVM arguments, appended after manifest JVM arguments.
+    pub jvm_args: Vec<String>,
+    /// Additional game arguments, appended after manifest game arguments.
+    pub game_args: Vec<String>,
+    /// Environment variables applied to the Java process.
+    pub environment: BTreeMap<String, String>,
 }
 /// Arguments may contain credentials. Never log this plan or the resulting command.
 pub struct LaunchPlan {
@@ -23,12 +59,17 @@ pub struct LaunchPlan {
     pub directory: PathBuf,
     pub args: Vec<String>,
     pub required_java: Option<u32>,
+    pub environment: BTreeMap<String, String>,
 }
 impl LaunchPlan {
     /// Call only for a trusted installation after preparing dependencies and natives.
     pub fn spawn(&self) -> Result<tokio::process::Child> {
         Ok(tokio::process::Command::new(&self.java)
             .current_dir(&self.directory)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .envs(&self.environment)
             .args(&self.args)
             .spawn()?)
     }
@@ -164,6 +205,7 @@ impl Resolved<'_> {
                 values.append(&mut args, jvm, p)?
             }
         }
+        args.extend(options.jvm_args);
         let main = self
             .layers
             .iter()
@@ -195,6 +237,7 @@ impl Resolved<'_> {
                 args.push(values.expand(s)?)
             }
         }
+        args.extend(options.game_args);
         let required_java = self
             .layers
             .iter()
@@ -205,6 +248,7 @@ impl Resolved<'_> {
             directory,
             args,
             required_java,
+            environment: options.environment,
         })
     }
 }

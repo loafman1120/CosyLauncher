@@ -22,6 +22,7 @@ impl Session {
                 "重新启动",
                 match reason {
                     Failure::Java(major) => format!("未找到 Java {major}"),
+                    Failure::Expired => "请重新登录正版账号".into(),
                     Failure::Account => "离线昵称无效".into(),
                     Failure::Files => "本地游戏文件缺失、损坏或不可读".into(),
                     Failure::Version => "无法解析版本或启动参数".into(),
@@ -38,16 +39,27 @@ impl Session {
 
 impl Launcher {
     pub(super) fn launch_game(&mut self, cx: &mut Cx) {
-        if self.session.busy() {
+        if !self.login.ready() || self.session.busy() || self.vanilla.installing() {
             return;
         }
         let (Some(root), Some(item)) = (self.catalog.directory(), self.catalog.current()) else {
             return;
         };
+        let Some(account) = self.login.selected(&self.demo.account) else {
+            self.session = Session::Failed(Failure::Account);
+            cx.notify();
+            return;
+        };
+        if account.is_expired() {
+            self.login.expired();
+            cx.notify();
+            return;
+        }
         let request = Request {
             root: root.to_owned(),
             version: item.name.clone(),
-            player: self.demo.account.clone(),
+            account,
+            isolation: launcher_core::launch::Isolation::default(),
         };
         self.session = Session::Preparing(item.name.clone());
         cx.notify();
@@ -69,6 +81,10 @@ impl Launcher {
             let _ = this.update(cx, |app, cx| {
                 app.session = match result {
                     Ok(()) => Session::Idle,
+                    Err(Failure::Expired) => {
+                        app.login.expired();
+                        Session::Failed(Failure::Expired)
+                    }
                     Err(error) => Session::Failed(error),
                 };
                 cx.notify();

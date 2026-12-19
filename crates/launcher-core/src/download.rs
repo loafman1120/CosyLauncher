@@ -1,16 +1,17 @@
 //! Bounded asynchronous transfers with same-directory atomic publication.
 use crate::{CancellationToken, Error, Result, files::FileSpec};
-use futures_util::{StreamExt, TryStreamExt, stream};
 use sha2::{Digest, Sha512};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tempfile::NamedTempFile;
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::{Semaphore, mpsc},
+    sync::{Semaphore, mpsc, watch},
+    task::JoinSet,
     time::sleep,
 };
 
@@ -43,10 +44,20 @@ pub enum Progress {
         cached: bool,
     },
 }
+/// Cumulative counters for one installation. More files become known after parsing the asset index.
+#[derive(Clone, Copy, Default)]
+pub struct DownloadStats {
+    pub planned: usize,
+    pub completed: usize,
+    pub received: u64,
+}
+
+#[derive(Clone)]
 pub struct Downloader {
     http: Option<reqwest::Client>,
     limit: usize,
-    slots: Semaphore,
+    slots: Arc<Semaphore>,
+    stats: Option<watch::Sender<DownloadStats>>,
     retries: u8,
     events: Option<mpsc::Sender<Progress>>,
 }
@@ -57,7 +68,8 @@ impl Downloader {
         Self {
             http: None,
             limit,
-            slots: Semaphore::new(limit),
+            slots: Arc::new(Semaphore::new(limit)),
+            stats: None,
             retries: 0,
             events: None,
         }
@@ -80,11 +92,32 @@ impl Downloader {
         Ok(Self {
             http: Some(http),
             limit,
-            slots: Semaphore::new(limit),
+            slots: Arc::new(Semaphore::new(limit)),
+            stats: None,
             retries,
             events,
         })
     }
+    /// Share the connection pool and concurrency limit, with independent progress.
+    pub fn tracked(&self) -> (Self, watch::Receiver<DownloadStats>) {
+        let (tx, rx) = watch::channel(DownloadStats::default());
+        (
+            Self {
+                stats: Some(tx),
+                ..self.clone()
+            },
+            rx,
+        )
+    }
+
+    async fn get(&self, url: &str) -> Result<reqwest::Response> {
+        let response = self.client()?.get(url).send().await?.error_for_status()?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(Error::Invalid("unexpected download response"));
+        }
+        Ok(response)
+    }
+
     pub async fn metadata<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -92,7 +125,7 @@ impl Downloader {
     ) -> Result<T> {
         let fetch = async {
             let _slot = self.slots.acquire().await.map_err(|_| Error::Cancelled)?;
-            let mut response = self.client()?.get(url).send().await?.error_for_status()?;
+            let mut response = self.get(url).await?;
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await? {
                 if bytes.len() + chunk.len() > 32 * 1024 * 1024 {
@@ -109,13 +142,34 @@ impl Downloader {
         if jobs.iter().any(|j| !paths.insert(&j.path)) {
             return Err(Error::Invalid("duplicate transfer target"));
         }
-        stream::iter(jobs)
-            .map(|job| async move { self.fetch(&job, cancel).await })
-            .buffer_unordered(self.limit)
-            .try_collect::<()>()
-            .await
+        if let Some(stats) = &self.stats {
+            stats.send_modify(|s| s.planned += jobs.len());
+        }
+        let mut workers = JoinSet::new();
+        let mut pending = jobs.into_iter();
+        loop {
+            while workers.len() < self.limit {
+                let Some(job) = pending.next() else { break };
+                let network = self.clone();
+                let token = cancel.clone();
+                workers.spawn(async move { network.transfer(&job, &token).await });
+            }
+            let Some(result) = workers.join_next().await else {
+                return Ok(());
+            };
+            if let Err(error) = result.map_err(Error::from).and_then(|r| r) {
+                workers.shutdown().await;
+                return Err(error);
+            }
+        }
     }
     pub async fn fetch(&self, job: &Transfer, cancel: &CancellationToken) -> Result<()> {
+        if let Some(stats) = &self.stats {
+            stats.send_modify(|s| s.planned += 1);
+        }
+        self.transfer(job, cancel).await
+    }
+    async fn transfer(&self, job: &Transfer, cancel: &CancellationToken) -> Result<()> {
         let work = async {
             let _slot = self.slots.acquire().await.map_err(|_| Error::Cancelled)?;
             let cached = job.cached().await?;
@@ -148,6 +202,9 @@ impl Downloader {
                     }
                 }
             }
+            if let Some(stats) = &self.stats {
+                stats.send_modify(|s| s.completed += 1);
+            }
             if let Some(events) = &self.events {
                 let _ = events.try_send(Progress::Finished {
                     path: job.path.clone(),
@@ -159,7 +216,7 @@ impl Downloader {
         tokio::select! {biased;_=cancel.cancelled()=>Err(Error::Cancelled),r=work=>r}
     }
     async fn attempt(&self, job: &Transfer, parent: &Path, url: &str) -> Result<NamedTempFile> {
-        let mut response = self.client()?.get(url).send().await?.error_for_status()?;
+        let mut response = self.get(url).await?;
         let total = job.size.or(response.content_length());
         let tmp = NamedTempFile::new_in(parent)?;
         let mut file = fs::File::from_std(tmp.as_file().try_clone()?);
@@ -170,6 +227,9 @@ impl Downloader {
                 return Err(Error::Integrity(job.path.clone()));
             }
             file.write_all(&chunk).await?;
+            if let Some(stats) = &self.stats {
+                stats.send_modify(|s| s.received += chunk.len() as u64);
+            }
             if let Some(events) = &self.events {
                 let _ = events.try_send(Progress::Receiving {
                     path: job.path.clone(),
@@ -178,7 +238,7 @@ impl Downloader {
                 });
             }
         }
-        if !state.matches(job) {
+        if (state.size == 0 && job.size != Some(0)) || !state.matches(job) {
             return Err(Error::Integrity(job.path.clone()));
         }
         file.flush().await?;
@@ -230,7 +290,7 @@ impl Transfer {
             return Ok(false);
         }
         if self.sha1.is_none() && self.sha512.is_none() {
-            return Ok(meta.len() > 0);
+            return Ok(meta.len() > 0 || self.size == Some(0));
         }
         let mut state = Integrity::default();
         let mut buf = vec![0; 65536];
@@ -242,5 +302,62 @@ impl Transfer {
             state.update(&buf[..n], self);
         }
         Ok(state.matches(self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cached_job(path: PathBuf) -> Transfer {
+        Transfer {
+            path,
+            urls: vec![],
+            size: Some(3),
+            sha1: Some("a9993e364706816aba3e25717850c26c9cd0d89d".into()),
+            sha512: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_counts_cached_files_across_multiple_waves() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (network, progress) = Downloader::local_only().tracked();
+        let mut jobs = Vec::new();
+        for i in 0..=network.limit {
+            let path = dir.path().join(i.to_string());
+            fs::write(&path, b"abc").await?;
+            jobs.push(cached_job(path));
+        }
+        network.batch(jobs, &CancellationToken::new()).await?;
+        let stats = *progress.borrow();
+        let count = network.limit + 1;
+        assert_eq!(
+            (stats.planned, stats.completed, stats.received),
+            (count, count, 0)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_cache_and_cancellation_leave_destination_intact() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("client.jar");
+        fs::write(&path, b"old").await?;
+        let (network, progress) = Downloader::local_only().tracked();
+        let cancel = CancellationToken::new();
+        let job = cached_job(path.clone());
+        assert!(matches!(
+            network.fetch(&job, &cancel).await,
+            Err(Error::Integrity(_))
+        ));
+        cancel.cancel();
+        assert!(matches!(
+            network.batch(vec![job], &cancel).await,
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(progress.borrow().completed, 0);
+        assert_eq!(fs::read(path).await?, b"old");
+        Ok(())
     }
 }

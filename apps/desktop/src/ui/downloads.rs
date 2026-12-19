@@ -51,16 +51,7 @@ impl Launcher {
             .child(option("光影包", GEAR, false));
         let main = div().size_full().flex().child(side);
         if vanilla {
-            return main.child(
-                center().flex_1().child(
-                    card()
-                        .flex_row()
-                        .items_center()
-                        .text_color(rgb(0xc74a50))
-                        .child(icon("M12 2 22 21H2Z M12 9V14 M12 16V18").text_color(rgb(0xc74a50)))
-                        .child("原版游戏下载暂不可用"),
-                ),
-            );
+            return main.child(self.vanilla_page(cx));
         }
         let search = card()
             .child(heading("搜索 Mod"))

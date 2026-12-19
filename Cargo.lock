@@ -2861,7 +2861,6 @@ version = "0.1.0"
 dependencies = [
  "fastnbt",
  "flate2",
- "futures-util",
  "hex",
  "keyring",
  "md-5",

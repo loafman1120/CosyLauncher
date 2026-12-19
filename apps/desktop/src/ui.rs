@@ -1,6 +1,8 @@
 mod downloads;
 mod launch;
+mod login;
 mod session;
+mod vanilla;
 use crate::{catalog::Catalog, demo::Demo, discovery, widgets::*};
 use gpui::{prelude::*, *};
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -24,8 +26,10 @@ impl Page {
 }
 
 pub(crate) struct Launcher {
+    login: login::Login,
     demo: Demo,
     catalog: Catalog,
+    vanilla: vanilla::Vanilla,
     session: session::Session,
     page: Page,
     collapsed: bool,
@@ -35,8 +39,10 @@ pub(crate) struct Launcher {
 impl Launcher {
     fn new(demo: Demo) -> Self {
         Self {
+            login: login::Login::default(),
             demo,
             catalog: Catalog::new(discovery::default_directory()),
+            vanilla: vanilla::Vanilla::default(),
             session: session::Session::Idle,
             page: Page::Home,
             collapsed: false,
@@ -63,7 +69,9 @@ impl Launcher {
                     .map_err(launcher_core::Error::from)
                     .and_then(|r| r);
                 let _ = this.update(cx, |app, cx| {
-                    app.catalog.finish(result);
+                    if app.catalog.loading() {
+                        app.catalog.finish(result);
+                    }
                     cx.notify();
                 });
             })
@@ -80,6 +88,9 @@ fn link(view: Div, id: impl Into<ElementId>, page: Page, cx: &Cx) -> Stateful<Di
         .hover(|s| s.bg(rgb(PALE)).text_color(rgb(BLUE)))
         .on_click(cx.listener(move |app, _, _, cx| {
             app.page = page;
+            if page == Page::Vanilla {
+                app.load_versions(cx);
+            }
             app.filter = None;
             cx.notify();
         }))

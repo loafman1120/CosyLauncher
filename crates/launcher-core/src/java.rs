@@ -25,6 +25,19 @@ pub fn major(version: &str) -> Option<u32> {
         .ok()
 }
 impl Java {
+    /// Return the GUI Java entry point on Windows when the runtime provides one.
+    /// `javaw.exe` suppresses the separate console window for desktop games.
+    pub fn gui_binary(&self) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let javaw = self.binary.with_file_name("javaw.exe");
+            if javaw.is_file() {
+                return javaw;
+            }
+        }
+        self.binary.clone()
+    }
+
     pub fn inspect(home: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(home.join("release"))?;
         let get = |key: &str| {

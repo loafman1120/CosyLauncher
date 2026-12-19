@@ -9,7 +9,8 @@
 3. 复用 `Downloader::new` 创建的客户端。构造 `Installer` 时传入游戏根目录、客户端和取消令牌。进度通过可选的有界通道投递，通道拥塞时可能丢弃事件。以异步调用返回值判定成功或失败。
 4. `catalog` 返回 Mojang 版本目录。`vanilla` 安装原版。`loader` 添加 Fabric、Legacy Fabric 或 Quilt。其他安装入口有 `forge`、`optifine`、`liteloader`。Forge 和 OptiFine 会运行 Java 代码，只使用来源可信的安装器。安装前先确认目标实例 ID 未被占用。
 5. `Repository::scan` 读取游戏根目录。检查 `diagnostics` 后用 `resolve` 获取合并视图。`Java::discover` 查找已有运行时，`Installer::runtime` 可将 Mojang 运行时安装到新目录。调用方按游戏及加载器要求选择 Java。
-6. 用 `Platform::host` 传入系统版本，按需要设置特性以及分辨率、快速启动等占位符。调用 `Installer::prepare` 校验文件、补全依赖、解压原生库并生成启动计划。调用 `Prepared::spawn` 后保留 `Running`，直到 `child.wait()` 返回，避免过早释放原生库目录。
+6. 用 `Platform::host` 传入系统版本，按需要设置特性以及分辨率、快速启动等占位符。`launch::Isolation::{Shared, All, Modded}` 可选择共享运行目录、所有版本独立目录或仅 Modded 版本独立目录。使用 `Isolation::directory` 解析实例运行目录，再将它传给 `Installer::prepare`。共享的 libraries 和 assets 始终位于游戏根目录。
+7. `LaunchOptions` 可额外传入 JVM 参数、游戏参数和进程环境变量，适合内存、窗口标题、Quick Play 及自定义启动器集成。`LaunchPlan::spawn` 将 stdout/stderr 继承到启动器进程，stdin 关闭。保留 `Running` 直到 `child.wait()` 返回，避免过早释放原生库目录。
 
 ## 整合包与数据
 
@@ -24,6 +25,7 @@
 | MicrosoftService、OfflineAccountFactory、YggdrasilService | Xbox 与 Minecraft 令牌分步交换，角色接口返回 404 时区分缺少许可和缺少角色 |
 | FileDownloadTask、GameAssetDownloadTask | 按顺序尝试候选地址，临时文件校验后发布。校验以清单提供的大小和摘要为准，缺少摘要时无法保证内容一致 |
 | DefaultGameRepositorySnapshot、LaunchManifestNormalizer、DefaultLauncher | 先父后子合并参数，按平台筛选依赖，按参数列表创建进程。多份有效清单和 ID 冲突交给调用方处理 |
+| DefaultGameBuilder、DefaultGameInstance、DefaultLauncher | 默认运行目录是共享游戏根目录，`enableIsolation()` 在安装时将运行目录设为实例目录。CosyLauncher 暴露运行目录策略 API，桌面当前默认沿用 Modded 隔离策略 |
 | ForgeNewInstallTask、ForgeOldInstallTask、OptiFineInstallTask | 分离客户端副本、安装处理器和最终版本清单。文件替换按单文件提交，共享库没有跨文件回滚 |
 | MojangJavaDownloadTask、ModrinthInstallTask、MultiMCModpackInstallTask | 使用运行时原始文件源，按客户端环境导入文件。MultiMC 自定义补丁、远程服务端整合包同步及多加载器组合未完整覆盖 |
 

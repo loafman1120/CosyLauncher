@@ -28,7 +28,7 @@ pub struct Latest {
     pub release: String,
     pub snapshot: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Release {
     pub id: String,
     pub url: String,
@@ -292,6 +292,9 @@ impl Installer<'_> {
             natives: natives.path(),
             platform,
             parameters,
+            jvm_args: Vec::new(),
+            game_args: Vec::new(),
+            environment: BTreeMap::new(),
         })?;
         if self.cancel.is_cancelled() {
             return Err(Error::Cancelled);
