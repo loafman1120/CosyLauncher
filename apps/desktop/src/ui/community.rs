@@ -23,6 +23,9 @@ fn curseforge_key() -> Option<String> {
 pub(super) struct Browser {
     pub inputs: Option<[Entity<Input>; 2]>,
     pub curse: bool,
+    pub category: &'static str,
+    pub menu: Option<super::downloads::Menu>,
+    applied_category: &'static str,
     pub kind: Kind,
     pub projects: Vec<Project>,
     pub files: Vec<File>,
@@ -95,6 +98,10 @@ impl Launcher {
     pub(super) fn browse(&mut self, kind: Kind, curse: bool, cx: &mut Cx) {
         self.page = Page::Mods;
         let b = &mut self.community;
+        b.menu = None;
+        if b.kind != kind || b.curse != curse {
+            b.category = "";
+        }
         if b.curse != curse {
             b.service = None;
         }
@@ -123,6 +130,7 @@ impl Launcher {
         } else {
             if offset == 0 {
                 b.read_inputs(cx);
+                b.applied_category = b.category;
                 b.projects.clear();
                 b.more = None;
             }
@@ -144,6 +152,7 @@ impl Launcher {
             b.game.clone(),
             b.service.clone(),
         );
+        let category = b.applied_category;
         let network = b.network.clone();
         let task = tokio::spawn(async move {
             let network = match network {
@@ -159,9 +168,11 @@ impl Launcher {
             };
             let result = match project {
                 Some(id) => Response::Files(service.files(kind, &id, &game, offset, &token).await?),
-                None => {
-                    Response::Projects(service.search(kind, &query, &game, offset, &token).await?)
-                }
+                None => Response::Projects(
+                    service
+                        .search(kind, &query, category, &game, offset, &token)
+                        .await?,
+                ),
             };
             Ok::<_, Error>((network, service, result))
         });

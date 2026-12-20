@@ -7,20 +7,22 @@
 - CosyLauncher 审计基线为提交 `e73e598`
 - HMCL 审计基线为提交 `2ab99ebef`
 - HMCLCore 有 437 个 Java 源文件、33 个主要资源文件和 57 个测试类
-- CosyLauncher 核心有 26 个 Rust 源文件和 9 个测试函数
+- CosyLauncher 核心有 28 个 Rust 源文件和 23 个测试函数
 
 “已实现”表示核心有可以调用的实现。“部分实现”表示只有解析、基础路径或单一服务流程，不能等同于 HMCL 的完整能力。“未实现”表示目前没有对应核心模块。
 
 ## 总体结论
 
-CosyLauncher 已经完成现代 Minecraft 版本的基础骨架，包括版本扫描、清单合并、文件修复、原版和部分加载器安装、账号登录、Java 发现、启动计划、整合包导入、社区目录查询和部分平台硬件探测。
+CosyLauncher 已经完成现代 Minecraft 版本的基础骨架，包括版本扫描、清单合并、文件修复、原版和部分加载器安装、账号登录与保存/恢复、Java 发现、启动计划、整合包导入、社区目录查询、图片加载和部分平台硬件探测。
 
 与整个 HMCLCore 相比，仍然缺少四类关键能力：
 
 1. 游戏清单标准化和历史版本兼容
-2. 下载缓存、依赖任务和可恢复任务体系
+2. 下载缓存、Range/ETag 续传、依赖任务和可恢复任务体系
 3. Mod、资源包、数据包和整合包的完整生命周期
-4. 账号扩展、平台工具、通用基础设施和大量测试
+4. 账号扩展、平台工具、通用基础设施和完整测试体系
+
+上次审计后已确认新增的能力包括账号保存/恢复、图片加载、社区目录分类、下载统计、启动隔离、部分库 successor 替换以及核心测试。下文不再把这些内容列为“未实现”。
 
 ## 按 HMCLCore 包的对照
 
@@ -34,7 +36,7 @@ CosyLauncher 已有 Fabric、Quilt、Forge、NeoForge 和部分 LiteLoader 元�
 
 ### `auth`，部分实现
 
-CosyLauncher 已有离线账号、Microsoft 设备码登录、凭据库刷新、Yggdrasil 登录、角色列表和 authlib-agent 参数注入。
+CosyLauncher 已有离线账号、Microsoft 设备码登录、凭据库刷新、账号索引保存/恢复/离线切换/删除、Yggdrasil 登录、角色列表和 authlib-agent 参数注入。
 
 仍缺少统一账号工厂和角色选择抽象，细粒度账号异常，Microsoft 皮肤、披风、纹理读取和上传，完整 Yggdrasil Profile/Texture/Property 处理，Authlib Injector 服务发现、下载、解压和缓存，以及多账号列表管理和离线皮肤标准化。
 
@@ -42,7 +44,7 @@ CosyLauncher 已有离线账号、Microsoft 设备码登录、凭据库刷新、
 
 ### `download`，部分实现
 
-CosyLauncher 已有并发下载、重试、取消、有界进度、下载统计、临时文件、大小和 SHA-1/SHA-256/SHA-512 校验，以及多 URL 顺序尝试。
+CosyLauncher 已有并发下载、重试、取消、有界进度、下载统计、本地缓存校验、临时文件、大小和 SHA-1/SHA-512 校验，以及多 URL 顺序尝试。
 
 仍缺少 HMCL 的缓存仓库和库索引，下载候选与镜像优先级，依赖任务图，任务状态和持久化任务，HTTP Range/ETag 续传，游戏/组件/补丁完成度检查，Forge 专用缓存和统一下载异常体系。
 
@@ -56,15 +58,17 @@ HMCL 有事件对象、事件管理器和事件优先级。CosyLauncher 目前�
 
 ### `game`，部分实现
 
-CosyLauncher 已有版本仓库扫描、清单解析、继承和 patch 合并、库依赖筛选、资产索引、启动参数、基础隔离策略和崩溃原因初步分析。文件层已经包含若干库 successor 替换规则。
+CosyLauncher 已有版本仓库扫描、清单解析、继承和 patch 合并、库依赖筛选、资产索引、启动参数、基础隔离策略和崩溃原因初步分析。文件层已经包含若干库 successor 替换规则，不能再把库替换整体列为完全缺失。
 
 仍缺少 `LaunchManifestNormalizer` 的完整 LaunchWrapper、ModLauncher 和 BootstrapLauncher 修复，完整 Java 版本约束，实例草稿/提交/回滚/重命名，版本组件分析，Quick Play、代理、渲染器和进程优先级模型，世界完整管理，游戏 dump，Cleanroom 和更多遗留版本兼容逻辑。
 
 参考 HMCL `game/DefaultGameRepository.java`、`DefaultGameRepositoryDraft.java`、`DefaultGameInstance.java`、`LaunchManifestNormalizer.java`、`JavaVersionConstraint.java`、`GameComponentAnalyzer.java`、`GameDumpGenerator.java`。
 
-### `image`，未实现
+### `image`，部分实现
 
-HMCL 有统一图片加载器，负责本地和远程图片读取、缓存、格式处理和失败回退。CosyLauncher 没有核心图片加载 API，账号皮肤、世界图标、资源包图标和 Mod 图标不能通过核心统一处理。
+CosyLauncher 已有有大小限制的本地、字节和 HTTP(S) 图片读取，以及 PNG/JPEG/GIF/WebP/BMP 解码和缩放。
+
+仍缺少 HMCL 的图片缓存、图片对象生命周期、远程 URL 类型适配、动画帧策略和与皮肤、世界、资源包、Mod 元数据的统一关联。
 
 参考 HMCL `image/ImageLoader.java`。
 
@@ -136,7 +140,7 @@ CosyLauncher 已新增操作系统版本、CPU、显卡、内存、页面文件�
 
 ## 测试和资源差距
 
-CosyLauncher 核心当前有 9 个测试函数，主要覆盖账号、下载、平台供应商和 Windows 版本解析。HMCLCore 有 57 个测试类，另外还有约 92 个日志/崩溃报告等测试资源。
+CosyLauncher 核心当前有 23 个测试函数，主要覆盖账号保存/恢复、账号授权、下载缓存和取消、图片解码、平台供应商和 Windows 版本解析。HMCLCore 有 57 个测试类，另外还有约 92 个日志/崩溃报告等测试资源。
 
 CosyLauncher 仍缺少多层继承、patch 优先级、历史清单修复、Java 版本约束、资产/原生库、缓存/续传、加载器安装、账号失败、Mod 依赖、整合包回滚、世界/服务器/Schematic、平台失败和崩溃日志脱敏测试。
 

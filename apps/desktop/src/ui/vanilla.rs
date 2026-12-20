@@ -11,7 +11,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Vanilla {
-    versions: Vec<Release>,
+    pub(super) versions: Vec<Release>,
     network: Option<Downloader>,
     loading: bool,
     active: Option<Installation>,
@@ -179,11 +179,33 @@ impl Launcher {
 
     pub(super) fn vanilla_page(&self, cx: &Cx) -> Div {
         let page = &self.vanilla;
-        let mut status = column().flex_1().min_w_0().child(heading("Minecraft 原版"));
+        let mut status = column()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(heading("Minecraft 原版").text_size(px(18.)));
         if let Some(root) = self.catalog.directory() {
-            status = status.child(small(root.display().to_string()).truncate());
+            status = status.child(
+                small(format!("官方版本 · {}", root.display()))
+                    .truncate()
+                    .text_color(rgb(MUTED)),
+            );
         }
-        let mut top = card().flex_row().items_center();
+        let mut top = card()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .p_5()
+            .rounded_lg()
+            .shadow_md()
+            .child(
+                center()
+                    .size(px(48.))
+                    .flex_none()
+                    .rounded_lg()
+                    .bg(rgb(PALE))
+                    .child(icon(CUBE).size(px(27.)).text_color(rgb(BLUE))),
+            );
         if let Some(active) = &page.active {
             let stats = active.stats;
             let stopping = active.token.is_cancelled();
@@ -202,37 +224,47 @@ impl Launcher {
                 ))
                 .text_color(rgb(BLUE)),
             );
-            top = top
-                .child(status)
-                .child(
-                    button("取消安装")
-                        .id("cancel-install")
-                        .when(!stopping, |s| {
-                            s.cursor_pointer()
-                                .hover(|s| s.bg(rgb(PALE)))
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    if let Some(active) = &app.vanilla.active {
-                                        active.token.cancel();
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
-                );
+            top = top.child(status).child(
+                button("取消安装")
+                    .id("cancel-install")
+                    .w(px(104.))
+                    .rounded_full()
+                    .when(!stopping, |s| {
+                        s.cursor_pointer()
+                            .hover(|s| s.bg(rgb(PALE)))
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                if let Some(active) = &app.vanilla.active {
+                                    active.token.cancel();
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+            );
         } else {
             if !page.message.is_empty() {
-                status = status.child(small(page.message.clone()).text_color(rgb(BLUE)));
+                status =
+                    status.child(small(page.message.clone()).text_color(rgb(if page.loading {
+                        BLUE
+                    } else {
+                        MUTED
+                    })));
             }
             top = top.child(status);
             if !page.loading && page.versions.is_empty() && self.catalog.directory().is_some() {
                 top = top.child(
                     button("重试")
                         .id("retry-catalog")
+                        .w(px(88.))
+                        .rounded_full()
+                        .bg(rgb(PALE))
+                        .border_color(rgb(PALE))
+                        .text_color(rgb(BLUE))
                         .cursor_pointer()
                         .on_click(cx.listener(|app, _, _, cx| app.load_versions(cx))),
                 );
             }
         }
-        let body = column().flex_1().min_w_0().p_6().gap_3().child(top);
+        let body = column().flex_1().min_w_0().p_6().gap_4().child(top);
         if page.versions.is_empty() {
             return body;
         }
@@ -247,8 +279,11 @@ impl Launcher {
             .flex_1()
             .min_h_0()
             .w_full()
+            .p_2()
+            .gap_1()
             .bg(rgb(WHITE))
-            .rounded_md(),
+            .rounded_lg()
+            .shadow_md(),
         )
     }
 
@@ -268,14 +303,44 @@ impl Launcher {
             && !self.community.downloading();
         let date = release.release_time.split('T').next().unwrap_or_default();
         row()
-            .h(px(56.))
-            .px_4()
-            .child(icon(CUBE).text_color(rgb(BLUE)))
-            .child(heading(release.id.clone()).flex_1().truncate())
-            .child(small(format!("{kind}  ·  {date}")).mr_3())
+            .h(px(64.))
+            .px_3()
+            .gap_3()
+            .rounded_md()
+            .hover(|s| s.bg(rgb(0xf4f8fc)))
+            .child(
+                center()
+                    .size(px(38.))
+                    .flex_none()
+                    .rounded_md()
+                    .bg(rgb(0xeaf4ff))
+                    .child(icon(CUBE).size(px(21.)).text_color(rgb(BLUE))),
+            )
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(heading(release.id.clone()).text_size(px(15.)).truncate())
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                small(kind)
+                                    .px_2()
+                                    .rounded_full()
+                                    .bg(rgb(PALE))
+                                    .text_color(rgb(BLUE)),
+                            )
+                            .child(small(date)),
+                    ),
+            )
             .child(
                 button(if installed { "已安装" } else { "安装" })
                     .id(("install", index))
+                    .w(px(82.))
+                    .h(px(32.))
+                    .rounded_full()
                     .when(enabled, |s| {
                         s.bg(rgb(BLUE))
                             .border_color(rgb(BLUE))

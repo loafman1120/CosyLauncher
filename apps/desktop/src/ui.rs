@@ -70,7 +70,7 @@ impl Launcher {
     pub fn start(demo: Demo, i18n: I18n, cx: &mut Cx) -> Self {
         let mut app = Self::new(demo, i18n);
         app.restore_login(cx);
-        app.community.inputs = Some([cx.new(input::Input::new), cx.new(input::Input::new)]);
+        app.community.inputs = Some([cx.new(input::Input::new), cx.new(input::Input::version)]);
         if let Some(root) = app.catalog.directory().map(ToOwned::to_owned) {
             let worker = tokio::task::spawn_blocking(move || discovery::scan(&root));
             cx.spawn(async move |this, cx| {
@@ -202,8 +202,7 @@ impl Launcher {
                     "more",
                     Page::More,
                     cx,
-                ))
-                .child(drag().mr(px(-64.)));
+                ));
         }
         let control = |id: &'static str, path: &str| {
             center()

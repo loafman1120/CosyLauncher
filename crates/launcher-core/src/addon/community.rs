@@ -65,6 +65,11 @@ pub struct Project {
     pub description: String,
     pub downloads: u64,
     pub website: String,
+    /// Optional project artwork supplied by the catalog service.
+    pub image: Option<String>,
+    pub categories: Vec<String>,
+    pub versions: Vec<String>,
+    pub modified: Option<String>,
     pub allowed: bool,
 }
 pub struct Page<T> {
@@ -86,6 +91,7 @@ impl Service {
         &self,
         kind: Kind,
         query: &str,
+        category: &str,
         game: &str,
         offset: u32,
         cancel: &CancellationToken,
@@ -93,7 +99,9 @@ impl Service {
         match self {
             Self::Modrinth(http) => {
                 let (ty, _) = kind.facets();
-                let results = http.search(query, ty, game, "", offset, cancel).await?;
+                let results = http
+                    .search(query, ty, game, category, offset, cancel)
+                    .await?;
                 let end = offset.saturating_add(results.hits.len() as u32);
                 let items = results
                     .hits
@@ -105,6 +113,10 @@ impl Service {
                         description: p.description,
                         downloads: p.downloads,
                         allowed: true,
+                        image: p.icon_url,
+                        categories: p.categories,
+                        versions: p.versions,
+                        modified: p.date_modified,
                     })
                     .collect();
                 Ok(Page {
@@ -120,6 +132,9 @@ impl Service {
                     ("sortField", "2"),
                     ("sortOrder", "desc"),
                 ];
+                if !category.is_empty() {
+                    params.push(("categoryId", category));
+                }
                 if !game.is_empty() {
                     params.push(("gameVersion", game));
                 }
@@ -144,6 +159,18 @@ impl Service {
                             description: p.summary,
                             downloads: p.download_count as u64,
                             allowed: p.allow_mod_distribution != Some(false),
+                            image: p.logo.and_then(CurseLogo::artwork),
+                            categories: p
+                                .categories
+                                .into_iter()
+                                .map(|c| c.id.to_string())
+                                .collect(),
+                            versions: p
+                                .latest_files_indexes
+                                .into_iter()
+                                .filter_map(|v| v.game_version)
+                                .collect(),
+                            modified: p.date_modified,
                         })
                         .collect(),
                 })
@@ -229,6 +256,34 @@ struct CurseProject {
     slug: String,
     download_count: f64,
     allow_mod_distribution: Option<bool>,
+    logo: Option<CurseLogo>,
+    date_modified: Option<String>,
+    #[serde(default)]
+    categories: Vec<CurseCategory>,
+    #[serde(default)]
+    latest_files_indexes: Vec<CurseVersion>,
+}
+#[derive(Deserialize)]
+struct CurseCategory {
+    id: u64,
+}
+#[derive(Deserialize)]
+struct CurseVersion {
+    #[serde(rename = "gameVersion")]
+    game_version: Option<String>,
+}
+#[derive(Deserialize)]
+struct CurseLogo {
+    url: Option<String>,
+    #[serde(rename = "thumbnailUrl")]
+    thumbnail: Option<String>,
+}
+impl CurseLogo {
+    fn artwork(self) -> Option<String> {
+        self.thumbnail
+            .filter(|url| !url.trim().is_empty())
+            .or(self.url)
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

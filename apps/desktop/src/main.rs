@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod artwork;
 mod catalog;
 mod demo;
 mod discovery;
@@ -9,12 +10,24 @@ mod widgets;
 use demo::Demo;
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
 use ui::Launcher;
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt().init();
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let log_directory = dirs::data_local_dir()
+        .ok_or("local application data directory is unavailable")?
+        .join("CosyLauncher")
+        .join("logs");
+    std::fs::create_dir_all(&log_directory)?;
+    let appender = tracing_appender::rolling::daily(log_directory, "launcher.log");
+    let (writer, _log_guard) = tracing_appender::non_blocking(appender);
+    tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_target(true)
+        .try_init()?;
     let runtime = tokio::runtime::Runtime::new()?;
     let _guard = runtime.enter();
     let demo = Demo::load()?;
     gpui_platform::application()
+        .with_http_client(artwork::ArtworkClient::new(runtime.handle().clone())?)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             let dimensions = size(px(864.), px(514.));

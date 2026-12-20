@@ -111,6 +111,12 @@ pub struct Project {
     pub title: String,
     pub description: String,
     pub downloads: u64,
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub versions: Vec<String>,
+    pub date_modified: Option<String>,
 }
 #[derive(Deserialize)]
 pub struct Version {
