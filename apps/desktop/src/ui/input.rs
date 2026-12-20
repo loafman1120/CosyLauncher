@@ -4,7 +4,8 @@ use std::ops::Range;
 
 pub(super) struct Input {
     focus: FocusHandle,
-    hint: &'static str,
+    pub(super) borderless: bool,
+    pub(super) hint: String,
     pub text: String,
     marked: Option<Range<usize>>,
 }
@@ -13,14 +14,15 @@ impl Input {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
-            hint: "",
+            borderless: false,
+            hint: String::new(),
             text: String::new(),
             marked: None,
         }
     }
-    pub fn version(cx: &mut Context<Self>) -> Self {
+    pub fn version(hint: String, cx: &mut Context<Self>) -> Self {
         Self {
-            hint: "全部 (也可自行输入)",
+            hint,
             ..Self::new(cx)
         }
     }
@@ -150,8 +152,13 @@ impl Render for Input {
             .h(px(28.))
             .px_2()
             .rounded_sm()
-            .border_1()
-            .border_color(rgb(if focused { BLUE } else { 0x78aff0 }))
+            .when(!self.borderless, |s| {
+                s.border_1()
+                    .border_color(rgb(if focused { BLUE } else { 0x78aff0 }))
+            })
+            .when(self.text.is_empty() && !focused, |s| {
+                s.text_color(rgb(0xa5a5a5))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| {

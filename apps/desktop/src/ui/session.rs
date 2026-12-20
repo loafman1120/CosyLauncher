@@ -1,5 +1,6 @@
 use super::{Cx, Launcher};
 use crate::game::{self, Failure, Request};
+use crate::i18n::MessageId as M;
 
 pub(super) enum Session {
     Idle,
@@ -13,24 +14,28 @@ impl Session {
         matches!(self, Self::Preparing(_) | Self::Running(_))
     }
 
-    pub(super) fn label(&self, subtitle: String) -> (&'static str, String) {
+    pub(super) fn label(&self, i18n: &crate::i18n::I18n, subtitle: String) -> (String, String) {
         match self {
-            Self::Idle => ("启动游戏", subtitle),
-            Self::Preparing(name) => ("正在准备…", name.clone()),
-            Self::Running(name) => ("游戏运行中", name.clone()),
+            Self::Idle => (i18n.text(M::LaunchGame), subtitle),
+            Self::Preparing(name) => (i18n.text(M::Preparing), name.clone()),
+            Self::Running(name) => (i18n.text(M::Running), name.clone()),
             Self::Failed(reason) => (
-                "重新启动",
+                i18n.text(M::Restart),
                 match reason {
-                    Failure::Java(major) => format!("未找到 Java {major}"),
-                    Failure::Expired => "请重新登录正版账号".into(),
-                    Failure::Account => "离线昵称无效".into(),
-                    Failure::Files => "本地游戏文件缺失、损坏或不可读".into(),
-                    Failure::Version => "无法解析版本或启动参数".into(),
-                    Failure::Incompatible => "此版本与当前系统不兼容".into(),
-                    Failure::Spawn => "无法启动 Java 进程".into(),
-                    Failure::Worker => "无法获取启动任务状态".into(),
-                    Failure::Exit(Some(code)) => format!("游戏异常退出，退出码 {code}"),
-                    Failure::Exit(None) => "游戏进程被中断".into(),
+                    Failure::Java(major) => {
+                        i18n.with(M::JavaMissing, &[("major", &major.to_string())])
+                    }
+                    Failure::Expired => i18n.text(M::LoginRequired),
+                    Failure::Account => i18n.text(M::InvalidName),
+                    Failure::Files => i18n.text(M::FilesInvalid),
+                    Failure::Version => i18n.text(M::InvalidVersion),
+                    Failure::Incompatible => i18n.text(M::Incompatible),
+                    Failure::Spawn => i18n.text(M::SpawnFailed),
+                    Failure::Worker => i18n.text(M::WorkerFailed),
+                    Failure::Exit(Some(code)) => {
+                        i18n.with(M::ExitCode, &[("code", &code.to_string())])
+                    }
+                    Failure::Exit(None) => i18n.text(M::Interrupted),
                 },
             ),
         }
@@ -71,7 +76,9 @@ impl Launcher {
         self.session = Session::Preparing(request.version.clone());
         let retry = (!renewed).then(|| request.clone());
         cx.notify();
-        let start = tokio::spawn(request.start());
+        let start = tokio::spawn(
+            request.start([self.i18n.text(M::LogRunning), self.i18n.text(M::LogExit)]),
+        );
         cx.spawn(async move |this, cx| {
             let result = match start.await.unwrap_or(Err(Failure::Worker)) {
                 Ok(running) => {

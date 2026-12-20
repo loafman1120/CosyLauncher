@@ -1,4 +1,5 @@
 use super::{Cx, Launcher, Page, input::Input};
+use crate::i18n::MessageId as M;
 use gpui::{App, Entity};
 use launcher_core::{
     CancellationToken, Error, Result,
@@ -33,10 +34,10 @@ pub(super) struct Browser {
     pub game: String,
     pub more: Option<u32>,
     pub more_files: Option<u32>,
-    pub status: String,
+    pub status: Option<M>,
     pub loading: bool,
     pub transfer: Option<CancellationToken>,
-    pub progress: String,
+    pub progress: Option<Transfer>,
     request: CancellationToken,
     generation: u64,
     service: Option<Arc<Service>>,
@@ -58,7 +59,7 @@ impl Browser {
         self.request.cancel();
         self.generation += 1;
         self.loading = false;
-        self.status.clear();
+        self.status = None;
         self.files.clear();
         self.more_files = None;
     }
@@ -70,27 +71,61 @@ impl Browser {
     }
 }
 
+pub(super) enum Transfer {
+    Error(M),
+    Preparing(String),
+    Receiving {
+        name: String,
+        bytes: u64,
+        total: f64,
+    },
+    Complete(String, std::path::PathBuf),
+    Failed(String, M),
+}
+impl Transfer {
+    pub fn text(&self, i18n: &crate::i18n::I18n) -> String {
+        match self {
+            Self::Error(id) => i18n.text(*id),
+            Self::Preparing(name) => i18n.with(M::PreparingFile, &[("name", name)]),
+            Self::Receiving { name, bytes, total } => i18n.with(
+                M::TransferProgress,
+                &[
+                    ("name", name),
+                    ("received", &format!("{:.2}", *bytes as f64 / 1048576.)),
+                    ("total", &format!("{total:.2}")),
+                ],
+            ),
+            Self::Complete(name, path) => i18n.with(
+                M::DownloadComplete,
+                &[("name", name), ("path", &path.display().to_string())],
+            ),
+            Self::Failed(name, error) => i18n.with(
+                M::TransferError,
+                &[("name", name), ("error", &i18n.text(*error))],
+            ),
+        }
+    }
+}
+
 enum Response {
     Projects(Results<Project>),
     Files(Results<File>),
 }
 
-fn message(err: &Error) -> &'static str {
+fn message(err: &Error) -> M {
     match err {
         Error::Http(e) if e.status().is_some_and(|s| matches!(s.as_u16(), 401 | 403)) => {
-            "服务拒绝访问，请检查授权或分发权限"
+            M::AccessDenied
         }
-        Error::Http(e) if e.status().is_some_and(|s| s.as_u16() == 429) => {
-            "请求过于频繁，请稍后重试"
-        }
-        Error::Http(_) => "网络请求失败，请稍后重试",
-        Error::Cancelled => "已取消",
-        Error::Conflict(_) => "同名文件已存在，未覆盖",
-        Error::Integrity(_) => "文件校验失败",
-        Error::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists => "同名文件已存在，未覆盖",
-        Error::Io(_) => "目录不可用，请检查权限和剩余空间",
-        Error::Missing(_) => "请先选择本地版本",
-        _ => "无法读取资源信息",
+        Error::Http(e) if e.status().is_some_and(|s| s.as_u16() == 429) => M::RateLimit,
+        Error::Http(_) => M::RequestFailed,
+        Error::Cancelled => M::Cancelled,
+        Error::Conflict(_) => M::FileExists,
+        Error::Integrity(_) => M::Integrity,
+        Error::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists => M::FileExists,
+        Error::Io(_) => M::DirectoryUnavailable,
+        Error::Missing(_) => M::SelectLocal,
+        _ => M::ResourceUnavailable,
     }
 }
 
@@ -140,11 +175,11 @@ impl Launcher {
         let key = b.curse.then(curseforge_key).flatten();
         if b.curse && key.is_none() {
             b.loading = false;
-            b.status = "CurseForge API Key 尚未配置，可切换到 Modrinth".into();
+            b.status = M::CurseKey.into();
             return;
         }
         b.loading = true;
-        b.status.clear();
+        b.status = None;
         let (kind, curse, query, game, service) = (
             b.kind,
             b.curse,
@@ -193,14 +228,14 @@ impl Launcher {
                                 b.projects.extend(page.items);
                                 b.more = page.next;
                                 if b.projects.is_empty() {
-                                    b.status = "没有找到符合条件的资源".into();
+                                    b.status = M::NoResults.into();
                                 }
                             }
                             Response::Files(page) => {
                                 b.files.extend(page.items);
                                 b.more_files = page.next;
                                 if b.files.is_empty() {
-                                    b.status = "当前结果中没有可用文件".into();
+                                    b.status = M::NoFiles.into();
                                 }
                             }
                         }
@@ -229,7 +264,7 @@ impl Launcher {
             return;
         };
         let Some(root) = self.catalog.directory().map(ToOwned::to_owned) else {
-            b.progress = "无法定位游戏目录".into();
+            b.progress = Some(Transfer::Error(M::DirectoryMissing));
             cx.notify();
             return;
         };
@@ -241,7 +276,7 @@ impl Launcher {
         let name = b.files[index].name.clone();
         let token = CancellationToken::new();
         b.transfer = Some(token.clone());
-        b.progress = format!("正在准备 {name}");
+        b.progress = Some(Transfer::Preparing(name.clone()));
         cx.notify();
         let task = tokio::spawn(async move {
             let dir = tokio::task::spawn_blocking({
@@ -275,10 +310,11 @@ impl Launcher {
                 let bytes = progress.borrow().received;
                 if this
                     .update(cx, |app, cx| {
-                        app.community.progress = format!(
-                            "已接收 {:.2} MiB · 文件大小 {total:.2} MiB · {name}",
-                            bytes as f64 / 1048576.
-                        );
+                        app.community.progress = Some(Transfer::Receiving {
+                            name: name.clone(),
+                            bytes,
+                            total,
+                        });
                         cx.notify();
                     })
                     .is_err()
@@ -290,12 +326,27 @@ impl Launcher {
             let _ = this.update(cx, |app, cx| {
                 app.community.transfer = None;
                 app.community.progress = match result {
-                    Ok(dir) => format!("下载完成 · {name} · {}", dir.display()),
-                    Err(e) => format!("{} · {name}", message(&e)),
+                    Ok(dir) => Some(Transfer::Complete(name, dir)),
+                    Err(e) => Some(Transfer::Failed(name, message(&e))),
                 };
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Transfer, message};
+    use crate::i18n::{AppLocale, I18n};
+    #[test]
+    fn pending_transfer_errors_render_in_the_current_language() {
+        let status = Transfer::Failed("mod.jar".into(), message(&launcher_core::Error::Cancelled));
+        let en = I18n::from_locale(AppLocale::En).unwrap();
+        let zh = I18n::from_locale(AppLocale::ZhHans).unwrap();
+        assert_eq!(status.text(&en), "Cancelled · mod.jar");
+        assert_ne!(status.text(&zh), status.text(&en));
+        assert!(status.text(&zh).contains("mod.jar"));
     }
 }

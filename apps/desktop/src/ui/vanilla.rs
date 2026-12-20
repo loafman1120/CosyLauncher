@@ -9,13 +9,36 @@ use launcher_core::{
 };
 use std::time::Duration;
 
+use crate::i18n::MessageId as M;
+enum Notice {
+    Plain(M),
+    ListError(M),
+    Installed(String, M),
+    Failed(String, M),
+}
+impl Notice {
+    fn text(&self, i18n: &crate::i18n::I18n) -> String {
+        match self {
+            Self::Plain(id) => i18n.text(*id),
+            Self::ListError(error) => {
+                i18n.with(M::VersionsFailed, &[("error", &i18n.text(*error))])
+            }
+            Self::Installed(id, message) => i18n.with(*message, &[("id", id)]),
+            Self::Failed(id, error) => i18n.with(
+                M::InstallError,
+                &[("id", id), ("error", &i18n.text(*error))],
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Vanilla {
     pub(super) versions: Vec<Release>,
     network: Option<Downloader>,
     loading: bool,
     active: Option<Installation>,
-    message: String,
+    message: Option<Notice>,
 }
 
 struct Installation {
@@ -36,17 +59,17 @@ impl Vanilla {
     }
 }
 
-fn describe(error: &Error) -> &'static str {
+fn describe(error: &Error) -> M {
     match error {
-        Error::Cancelled => "已取消安装",
-        Error::Conflict(_) => "版本目录存在冲突，请检查本地版本",
-        Error::Http(e) if e.is_timeout() => "连接超时，请重试",
-        Error::Http(_) => "下载失败，请检查网络后重试",
-        Error::Integrity(_) => "文件校验失败，请重试",
-        Error::Io(_) => "无法读写游戏目录，请检查权限和磁盘空间",
-        Error::Incompatible => "该版本与当前系统不兼容",
-        Error::Worker(_) => "后台任务异常结束",
-        _ => "无法解析版本或资源清单",
+        Error::Cancelled => M::InstallCancelled,
+        Error::Conflict(_) => M::VersionConflict,
+        Error::Http(e) if e.is_timeout() => M::Timeout,
+        Error::Http(_) => M::DownloadFailed,
+        Error::Integrity(_) => M::VerifyFailed,
+        Error::Io(_) => M::InstallIo,
+        Error::Incompatible => M::InstallIncompatible,
+        Error::Worker(_) => M::WorkerStopped,
+        _ => M::ManifestInvalid,
     }
 }
 
@@ -56,11 +79,11 @@ impl Launcher {
             return;
         }
         let Some(root) = self.catalog.directory().map(ToOwned::to_owned) else {
-            self.vanilla.message = "未找到游戏目录".into();
+            self.vanilla.message = Some(Notice::Plain(M::NoDirectory));
             return;
         };
         self.vanilla.loading = true;
-        self.vanilla.message = "正在读取官方版本列表…".into();
+        self.vanilla.message = Some(Notice::Plain(M::FetchingVersions));
         cx.notify();
         let task = tokio::spawn(async move {
             let network = Downloader::new(8, 2, None)?;
@@ -82,10 +105,10 @@ impl Launcher {
                     Ok((network, versions)) if !versions.is_empty() => {
                         page.network = Some(network);
                         page.versions = versions;
-                        page.message.clear();
+                        page.message = None;
                     }
-                    Ok(_) => page.message = "官方版本列表为空".into(),
-                    Err(e) => page.message = format!("获取版本列表失败 · {}", describe(&e)),
+                    Ok(_) => page.message = Some(Notice::Plain(M::VersionsEmpty)),
+                    Err(e) => page.message = Some(Notice::ListError(describe(&e))),
                 }
                 cx.notify();
             });
@@ -149,14 +172,14 @@ impl Launcher {
             }
             let result = task.await.map_err(Error::from).and_then(|r| r);
             let _ = this.update(cx, |app, cx| {
-                let Some(active) = app.vanilla.active.take() else {
+                let Some(mut active) = app.vanilla.active.take() else {
                     return;
                 };
-                let id = &active.id;
+                let id = std::mem::take(&mut active.id);
                 app.vanilla.message = match result {
                     Ok(Ok(report)) => {
                         let selected = app.catalog.current().map(|v| v.name.clone());
-                        app.catalog.finish(Ok(report));
+                        app.catalog.finish(&app.i18n, Ok(report));
                         if let Some(index) = app
                             .catalog
                             .items()
@@ -166,10 +189,10 @@ impl Launcher {
                             app.catalog.select(index);
                         }
                         app.collapsed = false;
-                        format!("{id} 安装完成，已刷新本地版本")
+                        Some(Notice::Installed(id, M::InstallSuccess))
                     }
-                    Ok(_) => format!("{id} 安装完成，但未能刷新本地版本"),
-                    Err(e) => format!("{id} · {}", describe(&e)),
+                    Ok(_) => Some(Notice::Installed(id, M::RefreshFailed)),
+                    Err(e) => Some(Notice::Failed(id, describe(&e))),
                 };
                 cx.notify();
             });
@@ -183,12 +206,15 @@ impl Launcher {
             .flex_1()
             .min_w_0()
             .gap_1()
-            .child(heading("Minecraft 原版").text_size(px(18.)));
+            .child(heading(self.i18n.text(M::VanillaTitle)).text_size(px(18.)));
         if let Some(root) = self.catalog.directory() {
             status = status.child(
-                small(format!("官方版本 · {}", root.display()))
-                    .truncate()
-                    .text_color(rgb(MUTED)),
+                small(
+                    self.i18n
+                        .with(M::Official, &[("path", &root.display().to_string())]),
+                )
+                .truncate()
+                .text_color(rgb(MUTED)),
             );
         }
         let mut top = card()
@@ -210,22 +236,28 @@ impl Launcher {
             let stats = active.stats;
             let stopping = active.token.is_cancelled();
             let label = if stopping {
-                "正在取消"
+                self.i18n.text(M::Cancelling)
             } else {
-                "正在安装"
+                self.i18n.text(M::Installing)
             };
             status = status.child(
-                small(format!(
-                    "{label} {} · 已完成 {}/{} 个已发现文件 · 已接收 {:.1} MiB",
-                    active.id,
-                    stats.completed,
-                    stats.planned,
-                    stats.received as f64 / 1048576.
+                small(self.i18n.with(
+                    M::InstallProgress,
+                    &[
+                        ("label", &label),
+                        ("id", &active.id),
+                        ("done", &stats.completed.to_string()),
+                        ("total", &stats.planned.to_string()),
+                        (
+                            "received",
+                            &format!("{:.1}", stats.received as f64 / 1048576.),
+                        ),
+                    ],
                 ))
                 .text_color(rgb(BLUE)),
             );
             top = top.child(status).child(
-                button("取消安装")
+                button(self.i18n.text(M::CancelInstall))
                     .id("cancel-install")
                     .w(px(104.))
                     .rounded_full()
@@ -241,18 +273,19 @@ impl Launcher {
                     }),
             );
         } else {
-            if !page.message.is_empty() {
-                status =
-                    status.child(small(page.message.clone()).text_color(rgb(if page.loading {
+            if let Some(message) = &page.message {
+                status = status.child(
+                    small(message.text(&self.i18n)).text_color(rgb(if page.loading {
                         BLUE
                     } else {
                         MUTED
-                    })));
+                    })),
+                );
             }
             top = top.child(status);
             if !page.loading && page.versions.is_empty() && self.catalog.directory().is_some() {
                 top = top.child(
-                    button("重试")
+                    button(self.i18n.text(M::Retry))
                         .id("retry-catalog")
                         .w(px(88.))
                         .rounded_full()
@@ -290,11 +323,11 @@ impl Launcher {
     fn release_row(&self, index: usize, cx: &Cx) -> Div {
         let release = &self.vanilla.versions[index];
         let kind = match release.kind.as_str() {
-            "release" => "正式版",
-            "snapshot" => "快照版",
-            "old_beta" => "早期 Beta",
-            "old_alpha" => "早期 Alpha",
-            other => other,
+            "release" => self.i18n.text(M::Release),
+            "snapshot" => self.i18n.text(M::Snapshot),
+            "old_beta" => self.i18n.text(M::OldBeta),
+            "old_alpha" => self.i18n.text(M::OldAlpha),
+            other => other.to_owned(),
         };
         let installed = self.catalog.items().iter().any(|v| v.name == release.id);
         let enabled = !installed
@@ -336,21 +369,23 @@ impl Launcher {
                     ),
             )
             .child(
-                button(if installed { "已安装" } else { "安装" })
-                    .id(("install", index))
-                    .w(px(82.))
-                    .h(px(32.))
-                    .rounded_full()
-                    .when(enabled, |s| {
-                        s.bg(rgb(BLUE))
-                            .border_color(rgb(BLUE))
-                            .text_color(rgb(WHITE))
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.85))
-                            .on_click(
-                                cx.listener(move |app, _, _, cx| app.install_vanilla(index, cx)),
-                            )
-                    }),
+                button(if installed {
+                    self.i18n.text(M::Installed)
+                } else {
+                    self.i18n.text(M::Install)
+                })
+                .id(("install", index))
+                .w(px(82.))
+                .h(px(32.))
+                .rounded_full()
+                .when(enabled, |s| {
+                    s.bg(rgb(BLUE))
+                        .border_color(rgb(BLUE))
+                        .text_color(rgb(WHITE))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .on_click(cx.listener(move |app, _, _, cx| app.install_vanilla(index, cx)))
+                }),
             )
     }
 }

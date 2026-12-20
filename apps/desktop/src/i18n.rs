@@ -20,13 +20,6 @@ impl AppLocale {
         }
     }
 
-    pub(crate) const fn display_name(self) -> &'static str {
-        match self {
-            Self::ZhHans => "简体中文",
-            Self::En => "English",
-        }
-    }
-
     fn language_id(self) -> LanguageIdentifier {
         match self {
             Self::ZhHans => "zh-Hans".parse().unwrap_or_default(),
@@ -67,41 +60,269 @@ impl AppLocale {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MessageId {
-    AppTitle,
-    NavHome,
-    NavDownloads,
-    NavSettings,
-    NavMore,
-    VersionSettings,
-    VersionSelection,
-    CatalogMissingDirectory,
-    CatalogLoading,
-    CatalogFailed,
-    CatalogIssues,
-    CatalogEmpty,
-    Language,
+macro_rules! messages {
+    ($($id:ident => $key:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum MessageId { $($id),+ }
+
+        impl MessageId {
+            pub(crate) const fn key(self) -> &'static str {
+                match self { $(Self::$id => $key),+ }
+            }
+            #[cfg(test)]
+            const ALL: &'static [Self] = &[$(Self::$id),+];
+        }
+    };
 }
 
-impl MessageId {
-    const fn key(self) -> &'static str {
-        match self {
-            Self::AppTitle => "app-title",
-            Self::NavHome => "nav-home",
-            Self::NavDownloads => "nav-downloads",
-            Self::NavSettings => "nav-settings",
-            Self::NavMore => "nav-more",
-            Self::VersionSettings => "version-settings",
-            Self::VersionSelection => "version-selection",
-            Self::CatalogMissingDirectory => "catalog-missing-directory",
-            Self::CatalogLoading => "catalog-loading",
-            Self::CatalogFailed => "catalog-failed",
-            Self::CatalogIssues => "catalog-issues",
-            Self::CatalogEmpty => "catalog-empty",
-            Self::Language => "language",
-        }
-    }
+messages! {
+    SettingsTitle => "settings-title",
+    CurrentVersion => "current-version",
+    TargetFolder => "target-folder",
+    Fabric => "fabric",
+    Forge => "forge",
+    Neoforge => "neoforge",
+    Quilt => "quilt",
+    Curseforge => "curseforge",
+    Modrinth => "modrinth",
+    Minecraft => "minecraft",
+    AppTitle => "app-title",
+    NavHome => "nav-home",
+    NavDownloads => "nav-downloads",
+    NavSettings => "nav-settings",
+    NavMore => "nav-more",
+    VersionSettings => "version-settings",
+    VersionSelection => "version-selection",
+    CatalogMissingDirectory => "catalog-missing-directory",
+    CatalogLoading => "catalog-loading",
+    CatalogFailed => "catalog-failed",
+    CatalogIssues => "catalog-issues",
+    CatalogEmpty => "catalog-empty",
+    Language => "language",
+    AccessDenied => "access-denied",
+    RateLimit => "rate-limit",
+    RequestFailed => "request-failed",
+    Cancelled => "cancelled",
+    FileExists => "file-exists",
+    Integrity => "integrity",
+    DirectoryUnavailable => "directory-unavailable",
+    SelectLocal => "select-local",
+    ResourceUnavailable => "resource-unavailable",
+    CurseKey => "curse-key",
+    NoResults => "no-results",
+    NoFiles => "no-files",
+    DirectoryMissing => "directory-missing",
+    PreparingFile => "preparing-file",
+    TransferProgress => "transfer-progress",
+    DownloadComplete => "download-complete",
+    KindPack => "kind-pack",
+    KindData => "kind-data",
+    KindResource => "kind-resource",
+    KindShader => "kind-shader",
+    CategoryOptimization => "category-optimization",
+    CategoryDecoration => "category-decoration",
+    CategoryLibrary => "category-library",
+    CategoryAdventure => "category-adventure",
+    CategoryEquipment => "category-equipment",
+    CategoryFood => "category-food",
+    CategoryMagic => "category-magic",
+    CategoryMobs => "category-mobs",
+    CategoryStorage => "category-storage",
+    CategoryTechnology => "category-technology",
+    CategoryTransportation => "category-transportation",
+    CategoryWorldgen => "category-worldgen",
+    CategoryUtility => "category-utility",
+    CategoryGameMechanics => "category-game-mechanics",
+    CategoryManagement => "category-management",
+    CategorySocial => "category-social",
+    CategoryEconomy => "category-economy",
+    CategoryMinigame => "category-minigame",
+    CategoryCursed => "category-cursed",
+    JustNow => "just-now",
+    HoursAgo => "hours-ago",
+    DaysAgo => "days-ago",
+    All => "all",
+    CancelDownload => "cancel-download",
+    Loading => "loading",
+    LoadMore => "load-more",
+    Retry => "retry",
+    Vanilla => "vanilla",
+    Community => "community",
+    Resources => "resources",
+    SearchKind => "search-kind",
+    Name => "name",
+    Source => "source",
+    Version => "version",
+    Type => "type",
+    Search => "search",
+    Reset => "reset",
+    SaveDownloads => "save-downloads",
+    Website => "website",
+    CopyName => "copy-name",
+    Download => "download",
+    Restricted => "restricted",
+    VersionHint => "version-hint",
+    Folders => "folders",
+    GameFolder => "game-folder",
+    AddImport => "add-import",
+    NewFolder => "new-folder",
+    AddFolder => "add-folder",
+    ImportPack => "import-pack",
+    LocalVersions => "local-versions",
+    Overview => "overview",
+    Modify => "modify",
+    ManageMods => "manage-mods",
+    Export => "export",
+    Personalize => "personalize",
+    Icon => "icon",
+    Auto => "auto",
+    Category => "category",
+    Rename => "rename",
+    EditDescription => "edit-description",
+    Favorite => "favorite",
+    Shortcuts => "shortcuts",
+    VersionFolder => "version-folder",
+    SavesFolder => "saves-folder",
+    ModsFolder => "mods-folder",
+    ScreenshotsFolder => "screenshots-folder",
+    Advanced => "advanced",
+    ExportScript => "export-script",
+    Repair => "repair",
+    DeleteVersion => "delete-version",
+    CredentialStore => "credential-store",
+    AuthExpired => "auth-expired",
+    CredentialLong => "credential-long",
+    CredentialInvalid => "credential-invalid",
+    ForgetFailed => "forget-failed",
+    ProfileMismatch => "profile-mismatch",
+    RenewFailed => "renew-failed",
+    LoginRecords => "login-records",
+    ClientId => "client-id",
+    PublicClient => "public-client",
+    XboxProfile => "xbox-profile",
+    XboxFamily => "xbox-family",
+    XboxAuth => "xbox-auth",
+    NoLicense => "no-license",
+    NoProfile => "no-profile",
+    CodeExpired => "code-expired",
+    AuthDeclined => "auth-declined",
+    DeniedCode => "denied-code",
+    DeniedDevice => "denied-device",
+    DeniedRefresh => "denied-refresh",
+    DeniedXbox => "denied-xbox",
+    DeniedXsts => "denied-xsts",
+    DeniedLogin => "denied-login",
+    DeniedStore => "denied-store",
+    DeniedProfile => "denied-profile",
+    DeniedLicense => "denied-license",
+    AppRegistration => "app-registration",
+    LoginNetwork => "login-network",
+    LoginFailed => "login-failed",
+    Online => "online",
+    Offline => "offline",
+    TemporaryLogin => "temporary-login",
+    SignInAgain => "sign-in-again",
+    RetryForget => "retry-forget",
+    EnterCode => "enter-code",
+    Restoring => "restoring",
+    Renewing => "renewing",
+    Forgetting => "forgetting",
+    FetchingCode => "fetching-code",
+    CancelLogin => "cancel-login",
+    Forget => "forget",
+    Other => "other",
+    LaunchOptions => "launch-options",
+    Isolation => "isolation",
+    IsolateAll => "isolate-all",
+    WindowTitle => "window-title",
+    Default => "default",
+    CustomInfo => "custom-info",
+    Visibility => "visibility",
+    KeepOpen => "keep-open",
+    Priority => "priority",
+    Normal => "normal",
+    WindowSize => "window-size",
+    Memory => "memory",
+    Guides => "guides",
+    AutoMemory => "auto-memory",
+    CustomMemory => "custom-memory",
+    OptimizeMemory => "optimize-memory",
+    UsedMemory => "used-memory",
+    GameMemory => "game-memory",
+    NoHelp => "no-help",
+    Help => "help",
+    Credits => "credits",
+    Toolbox => "toolbox",
+    Feedback => "feedback",
+    Vote => "vote",
+    HelpSearch => "help-search",
+    Tutorials => "tutorials",
+    TutorialsSummary => "tutorials-summary",
+    PackGuide => "pack-guide",
+    PackSummary => "pack-summary",
+    ResourceGuide => "resource-guide",
+    ResourceSummary => "resource-summary",
+    SponsorGuide => "sponsor-guide",
+    SponsorSummary => "sponsor-summary",
+    MinecraftSummary => "minecraft-summary",
+    Glossary => "glossary",
+    GlossarySummary => "glossary-summary",
+    Launcher => "launcher",
+    LauncherSummary => "launcher-summary",
+    LaunchGame => "launch-game",
+    Preparing => "preparing",
+    Running => "running",
+    Restart => "restart",
+    JavaMissing => "java-missing",
+    LoginRequired => "login-required",
+    InvalidName => "invalid-name",
+    FilesInvalid => "files-invalid",
+    InvalidVersion => "invalid-version",
+    Incompatible => "incompatible",
+    SpawnFailed => "spawn-failed",
+    WorkerFailed => "worker-failed",
+    ExitCode => "exit-code",
+    Interrupted => "interrupted",
+    InstallCancelled => "install-cancelled",
+    VersionConflict => "version-conflict",
+    Timeout => "timeout",
+    DownloadFailed => "download-failed",
+    VerifyFailed => "verify-failed",
+    InstallIo => "install-io",
+    InstallIncompatible => "install-incompatible",
+    WorkerStopped => "worker-stopped",
+    ManifestInvalid => "manifest-invalid",
+    NoDirectory => "no-directory",
+    FetchingVersions => "fetching-versions",
+    VersionsEmpty => "versions-empty",
+    VersionsFailed => "versions-failed",
+    InstallSuccess => "install-success",
+    RefreshFailed => "refresh-failed",
+    VanillaTitle => "vanilla-title",
+    Official => "official",
+    Cancelling => "cancelling",
+    Installing => "installing",
+    InstallProgress => "install-progress",
+    CancelInstall => "cancel-install",
+    Release => "release",
+    Snapshot => "snapshot",
+    OldBeta => "old-beta",
+    OldAlpha => "old-alpha",
+    Installed => "installed",
+    Install => "install",
+    LanguageName => "language-name",
+    KindMod => "kind-mod",
+    Instance => "instance",
+    InstanceLoader => "instance-loader",
+    TransferError => "transfer-error",
+    InstallError => "install-error",
+    LogStart => "log-start",
+    LogScan => "log-scan",
+    LogRunning => "log-running",
+    LogExit => "log-exit",
+    CompactSmall => "compact-small",
+    CompactLarge => "compact-large",
+    CompactBillion => "compact-billion",
 }
 
 #[derive(Debug)]
@@ -142,7 +363,7 @@ impl I18n {
         Self::from_locale(Self::read_locale())
     }
 
-    fn from_locale(locale: AppLocale) -> Result<Self, I18nError> {
+    pub(crate) fn from_locale(locale: AppLocale) -> Result<Self, I18nError> {
         let zh_hans = Self::make_bundle(AppLocale::ZhHans, ZH_HANS)?;
         let en = Self::make_bundle(AppLocale::En, EN)?;
         Ok(Self {
@@ -199,6 +420,14 @@ impl I18n {
     pub(crate) fn text_count(&self, id: MessageId, count: usize) -> String {
         let mut args = FluentArgs::new();
         args.set("count", FluentValue::Number(count.into()));
+        self.format(id, Some(&args))
+    }
+
+    pub(crate) fn with(&self, id: MessageId, values: &[(&str, &str)]) -> String {
+        let mut args = FluentArgs::new();
+        for &(key, value) in values {
+            args.set(key, value);
+        }
         self.format(id, Some(&args))
     }
 
@@ -295,18 +524,53 @@ mod tests {
     #[test]
     fn translation_should_change_after_locale_switch() {
         let mut i18n = I18n::from_locale(AppLocale::ZhHans).expect("bundled resources are valid");
-        assert_eq!(i18n.text(MessageId::NavHome), "启动");
-        i18n.set_locale(AppLocale::En);
+        let home = i18n.text(MessageId::NavHome);
+        i18n.locale = AppLocale::En;
+        assert_ne!(i18n.text(MessageId::NavHome), home);
         assert_eq!(i18n.text(MessageId::NavHome), "Launch");
-        i18n.set_locale(AppLocale::ZhHans);
     }
 
     #[test]
-    fn count_should_be_formatted_without_sentence_concatenation() {
-        let i18n = I18n::from_locale(AppLocale::ZhHans).expect("bundled resources are valid");
-        assert_eq!(
-            i18n.text_count(MessageId::CatalogIssues, 3),
-            "扫描发现 3 个问题，部分版本可能无法显示"
-        );
+    fn resources_cover_all_messages_and_use_matching_arguments() {
+        use std::collections::{BTreeMap, BTreeSet};
+        fn entries(source: &str) -> BTreeMap<&str, BTreeSet<&str>> {
+            let mut result = BTreeMap::new();
+            for line in source.lines() {
+                if let Some((key, _)) = line.split_once(" = ") {
+                    result.insert(
+                        key,
+                        line.split('$')
+                            .skip(1)
+                            .filter_map(|arg| arg.split_whitespace().next())
+                            .collect(),
+                    );
+                }
+            }
+            result
+        }
+        let zh = entries(super::ZH_HANS);
+        assert_eq!(zh, entries(super::EN));
+        let demo: serde_json::Value = serde_json::from_str(include_str!("../demo.json")).unwrap();
+        let mut keys: BTreeSet<_> = MessageId::ALL.iter().map(|id| id.key()).collect();
+        for item in demo["mods"].as_array().unwrap() {
+            for field in ["category_key", "description_key"] {
+                keys.insert(item[field].as_str().unwrap());
+            }
+        }
+        assert_eq!(keys, zh.keys().copied().collect());
+        for locale in [AppLocale::ZhHans, AppLocale::En] {
+            let i18n = I18n::from_locale(locale).unwrap();
+            for &id in MessageId::ALL {
+                let mut args = fluent_bundle::FluentArgs::new();
+                for &arg in &zh[id.key()] {
+                    args.set(arg, 2);
+                }
+                let bundle = i18n.active_bundle();
+                let pattern = bundle.get_message(id.key()).unwrap().value().unwrap();
+                let mut errors = Vec::new();
+                let text = bundle.format_pattern(pattern, Some(&args), &mut errors);
+                assert!(!text.is_empty() && errors.is_empty(), "{id:?} {errors:?}");
+            }
+        }
     }
 }

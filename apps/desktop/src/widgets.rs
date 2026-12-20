@@ -43,6 +43,11 @@ pub fn card() -> Div {
 pub fn heading(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text.into())
 }
+// Keep the sidebar and the scroll viewport stretched to the available height.
+pub fn sidebar_page(side: Div) -> Div {
+    div().flex().size_full().min_h_0().min_w_0().child(side)
+}
+
 pub fn sidebar(width: f32) -> Div {
     column()
         .flex_none()
@@ -58,6 +63,7 @@ pub fn content(id: &'static str) -> Stateful<Div> {
         .min_w_0()
         .p_6()
         .gap(px(14.))
+        .min_h_0()
         .overflow_y_scroll()
 }
 pub fn pill(active: bool) -> Div {
@@ -68,7 +74,7 @@ pub fn pill(active: bool) -> Div {
         .text_color(rgb(BLUE))
         .when(active, |s| s.bg(rgb(BLUE)).text_color(rgb(WHITE)))
 }
-pub fn option(label: &'static str, path: &str, active: bool) -> Div {
+pub fn option(label: String, path: &str, active: bool) -> Div {
     row()
         .h(px(36.))
         .text_color(rgb(MUTED))
@@ -84,7 +90,7 @@ pub fn option(label: &'static str, path: &str, active: bool) -> Div {
         .child(icon(path).text_color(rgb(if active { BLUE } else { MUTED })))
         .child(label)
 }
-pub fn button(label: &'static str) -> Div {
+pub fn button(label: String) -> Div {
     center()
         .w(px(140.))
         .h(px(35.))
@@ -94,13 +100,26 @@ pub fn button(label: &'static str) -> Div {
         .text_color(rgb(MUTED))
         .child(label)
 }
-pub fn actions(labels: &[&'static str]) -> Div {
+pub fn actions(labels: impl IntoIterator<Item = String>) -> Div {
     row()
         .gap_4()
         .flex_wrap()
-        .children(labels.iter().map(|label| button(label)))
+        .children(labels.into_iter().map(button))
 }
-pub fn field(label: &'static str, value: &'static str) -> Div {
+pub fn select_field(value: String) -> Div {
+    row()
+        .h(px(28.))
+        .px_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(0x78aff0))
+        .justify_between()
+        .child(div().min_w_0().truncate().child(value))
+        .child(icon(DOWN).flex_none().text_color(rgb(0x78aff0)))
+}
+
+pub fn field(label: String, value: String) -> Div {
+    let filled = !value.is_empty();
     row().flex_1().child(div().w(px(44.)).child(label)).child(
         row()
             .flex_1()
@@ -112,6 +131,6 @@ pub fn field(label: &'static str, value: &'static str) -> Div {
             .text_color(rgb(MUTED))
             .justify_between()
             .child(value)
-            .when(!value.is_empty(), |s| s.child(icon(DOWN))),
+            .when(filled, |s| s.child(icon(DOWN))),
     )
 }

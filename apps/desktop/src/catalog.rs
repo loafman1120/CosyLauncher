@@ -43,12 +43,12 @@ impl Catalog {
     pub fn loading(&self) -> bool {
         matches!(self.state, State::Loading)
     }
-    pub fn finish(&mut self, result: launcher_core::Result<ScanReport>) {
+    pub fn finish(&mut self, i18n: &crate::i18n::I18n, result: launcher_core::Result<ScanReport>) {
         self.selected = 0;
         self.state = match result {
             Ok(report) => State::Ready(report),
             Err(error) => {
-                tracing::warn!(%error,"游戏目录扫描失败");
+                tracing::warn!(%error,"{}",i18n.text(crate::i18n::MessageId::LogScan));
                 State::Failed
             }
         };

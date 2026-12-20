@@ -1,4 +1,5 @@
 use super::{Cx, Launcher};
+use crate::i18n::MessageId as M;
 use crate::widgets::*;
 use gpui::{prelude::*, *};
 use launcher_core::{
@@ -103,7 +104,7 @@ pub(super) struct Login {
     account: Option<Arc<Account>>,
     pending: Option<CancellationToken>,
     verification: Option<Verification>,
-    error: Option<&'static str>,
+    error: Option<M>,
     action: Option<Action>,
     retry: Option<Action>,
     renewal: Option<Task<()>>,
@@ -152,49 +153,43 @@ impl Login {
     }
 }
 
-fn message(error: Error) -> &'static str {
+fn message(error: Error) -> M {
     match error {
-        Error::Credential => "系统凭据库不可用，请解锁或重启后重试",
+        Error::Credential => M::CredentialStore,
         Error::Auth("missing credential" | "refresh revoked" | "missing refresh token") => {
-            "授权失效或缺失，请重新登录"
+            M::AuthExpired
         }
-        Error::Auth("credential too long") => "凭据超出系统容量",
-        Error::Auth("invalid credential" | "ambiguous credential") => "凭据异常，请检查系统凭据库",
-        Error::Auth("deletion pending") => "未能忘记账号，请重试删除",
-        Error::Auth("profile mismatch") => "角色不匹配，换号前请忘记原账号",
-        Error::Auth("refresh failed" | "expired Minecraft session") => "正版续期失败，请重试",
+        Error::Auth("credential too long") => M::CredentialLong,
+        Error::Auth("invalid credential" | "ambiguous credential") => M::CredentialInvalid,
+        Error::Auth("deletion pending") => M::ForgetFailed,
+        Error::Auth("profile mismatch") => M::ProfileMismatch,
+        Error::Auth("refresh failed" | "expired Minecraft session") => M::RenewFailed,
         Error::Io(_)
         | Error::Json(_)
-        | Error::Auth("account directory" | "invalid account index") => {
-            "登录记录读写失败，请检查配置"
-        }
-        Error::Invalid("Microsoft client ID") => "请配置 Microsoft 客户端 ID",
-        Error::Auth("public client required") => "请在 Azure 启用公共客户端流",
-        Error::Xbox(2148916233) => "请先创建 Xbox 档案",
-        Error::Xbox(2148916238) => "请检查 Xbox 家庭账号限制",
-        Error::Xbox(_) => "Xbox 授权失败，请检查账号设置",
-        Error::Auth("Minecraft Java entitlement") => "当前账号没有 Java 版许可",
-        Error::Auth("Minecraft Java profile not created") => "请先在官网创建 Java 版角色",
-        Error::Auth("device code expired") => "设备码已过期，请重试",
-        Error::Auth("authorization declined") => "已拒绝 Microsoft 授权",
+        | Error::Auth("account directory" | "invalid account index") => M::LoginRecords,
+        Error::Invalid("Microsoft client ID") => M::ClientId,
+        Error::Auth("public client required") => M::PublicClient,
+        Error::Xbox(2148916233) => M::XboxProfile,
+        Error::Xbox(2148916238) => M::XboxFamily,
+        Error::Xbox(_) => M::XboxAuth,
+        Error::Auth("Minecraft Java entitlement") => M::NoLicense,
+        Error::Auth("Minecraft Java profile not created") => M::NoProfile,
+        Error::Auth("device code expired") => M::CodeExpired,
+        Error::Auth("authorization declined") => M::AuthDeclined,
         Error::AuthForbidden(stage) => match stage {
-            AuthStage::DeviceCode => "Microsoft 拒绝签发设备码（403）",
-            AuthStage::DeviceToken => "Microsoft 拒绝设备授权（403）",
-            AuthStage::Refresh => "Microsoft 拒绝续期（403）",
-            AuthStage::XboxLive => "Xbox Live 拒绝登录（403）",
-            AuthStage::Xsts => "Xbox XSTS 拒绝授权（403）",
-            AuthStage::MinecraftLogin => {
-                "Minecraft 登录被拒绝（403），请确认该客户端 ID 已通过 Minecraft Java API 审核"
-            }
-            AuthStage::Store => "Minecraft 商店权益查询被拒绝（403）",
-            AuthStage::Profile => "Minecraft 角色查询被拒绝（403）",
-            AuthStage::License => "Minecraft 许可查询被拒绝（403）",
+            AuthStage::DeviceCode => M::DeniedCode,
+            AuthStage::DeviceToken => M::DeniedDevice,
+            AuthStage::Refresh => M::DeniedRefresh,
+            AuthStage::XboxLive => M::DeniedXbox,
+            AuthStage::Xsts => M::DeniedXsts,
+            AuthStage::MinecraftLogin => M::DeniedLogin,
+            AuthStage::Store => M::DeniedStore,
+            AuthStage::Profile => M::DeniedProfile,
+            AuthStage::License => M::DeniedLicense,
         },
-        Error::Http(e) if e.status().is_some_and(|s| s.as_u16() == 400) => {
-            "请检查应用注册与公共客户端设置"
-        }
-        Error::Http(_) => "登录请求失败，请检查网络后重试",
-        _ => "正版登录失败，请重试",
+        Error::Http(e) if e.status().is_some_and(|s| s.as_u16() == 400) => M::AppRegistration,
+        Error::Http(_) => M::LoginNetwork,
+        _ => M::LoginFailed,
     }
 }
 
@@ -325,12 +320,12 @@ impl Launcher {
 
     pub(super) fn account_panel(&self, cx: &Cx) -> Div {
         let login = &self.login;
-        let tab = |online, label: &'static str, path: &str| {
+        let tab = |online, label: M, path: &str| {
             let active = login.online == online;
             pill(active)
-                .id(label)
+                .id(label.key())
                 .child(icon(path).text_color(rgb(if active { WHITE } else { BLUE })))
-                .child(label)
+                .child(self.i18n.text(label))
                 .when(
                     !active && !self.session.busy() && login.action != Some(Action::Forget),
                     |s| {
@@ -343,12 +338,12 @@ impl Launcher {
         let tabs = center()
             .child(tab(
                 true,
-                "正版",
+                M::Online,
                 "M12 2 21 6V12Q21 18 12 22Q3 18 3 12V6Z M8 12 11 15 16 9",
             ))
             .child(tab(
                 false,
-                "离线",
+                M::Offline,
                 "M4 4 20 20M7 14 5 16A3 3 0 1 0 9 20L12 17M12 7 15 4A3 3 0 1 1 20 8L18 10",
             ));
         let body = column().flex_1().items_center().justify_center().gap_3();
@@ -372,7 +367,7 @@ impl Launcher {
             .child(heading(name.to_owned()).text_size(px(17.)))
             .when(login.retry == Some(Action::Offline), |s| {
                 s.child(
-                    button("重试")
+                    button(self.i18n.text(M::Retry))
                         .id("retry-offline")
                         .cursor_pointer()
                         .on_click(cx.listener(|app, _, _, cx| app.choose_account(false, cx))),
@@ -380,18 +375,19 @@ impl Launcher {
             })
             .when_some(login.error, |s, error| {
                 s.child(small(if login.online {
-                    format!("仅本次登录 · {error}")
+                    self.i18n
+                        .with(M::TemporaryLogin, &[("error", &self.i18n.text(error))])
                 } else {
-                    error.to_owned()
+                    self.i18n.text(error)
                 }))
             })
         } else if let Some(error) = login.error {
             let retry = login.retry.unwrap_or(Action::Online);
-            body.child(small(error)).child(
+            body.child(small(self.i18n.text(error))).child(
                 button(match retry {
-                    Action::Authorize => "重新登录",
-                    Action::Forget => "重试删除",
-                    _ => "重试",
+                    Action::Authorize => self.i18n.text(M::SignInAgain),
+                    Action::Forget => self.i18n.text(M::RetryForget),
+                    _ => self.i18n.text(M::Retry),
                 })
                 .id("retry-login")
                 .cursor_pointer()
@@ -400,7 +396,7 @@ impl Launcher {
         } else {
             let body = if let Some(verification) = &login.verification {
                 let uri = verification.uri.clone();
-                body.child(small("在 Microsoft 页面输入设备码"))
+                body.child(small(self.i18n.text(M::EnterCode)))
                     .child(
                         heading(verification.code.clone())
                             .text_size(px(22.))
@@ -415,15 +411,15 @@ impl Launcher {
                     )
             } else {
                 body.child(small(match login.action {
-                    Some(Action::Startup | Action::Online) => "正在恢复正版登录…",
-                    Some(Action::Renew) => "正在续期…",
-                    Some(Action::Forget) => "正在删除登录记录…",
-                    _ => "正在获取设备码…",
+                    Some(Action::Startup | Action::Online) => self.i18n.text(M::Restoring),
+                    Some(Action::Renew) => self.i18n.text(M::Renewing),
+                    Some(Action::Forget) => self.i18n.text(M::Forgetting),
+                    _ => self.i18n.text(M::FetchingCode),
                 }))
             };
             body.when(login.action != Some(Action::Forget), |s| {
                 s.child(
-                    button("取消登录")
+                    button(self.i18n.text(M::CancelLogin))
                         .id("cancel-login")
                         .cursor_pointer()
                         .on_click(cx.listener(|app, _, _, cx| app.choose_account(false, cx))),
@@ -437,7 +433,7 @@ impl Launcher {
                 && login.retry != Some(Action::Forget),
             |s| {
                 s.child(
-                    button("忘记账号")
+                    button(self.i18n.text(M::Forget))
                         .id("forget-account")
                         .cursor_pointer()
                         .on_click(
@@ -462,14 +458,13 @@ mod tests {
             ..Default::default()
         };
         for (stage, label) in [
-            (AuthStage::MinecraftLogin, "登录"),
-            (AuthStage::Store, "商店"),
-            (AuthStage::Profile, "角色"),
-            (AuthStage::License, "许可"),
+            (AuthStage::MinecraftLogin, super::M::DeniedLogin),
+            (AuthStage::Store, super::M::DeniedStore),
+            (AuthStage::Profile, super::M::DeniedProfile),
+            (AuthStage::License, super::M::DeniedLicense),
         ] {
             login.failed(Action::Online, Error::AuthForbidden(stage));
-            let message = login.error.unwrap();
-            assert!(message.contains(label) && message.contains("403"));
+            assert_eq!(login.error, Some(label));
             assert!(matches!(login.retry, Some(Action::Online)));
             assert!(!login.ready());
         }

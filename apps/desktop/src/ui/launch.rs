@@ -1,5 +1,6 @@
 use super::{Cx, Launcher, Page, link};
 use crate::catalog::CatalogNotice;
+use crate::i18n::MessageId as M;
 use crate::i18n::MessageId;
 use crate::widgets::*;
 use gpui::{prelude::*, *};
@@ -17,14 +18,17 @@ impl Launcher {
     pub(super) fn home(&self, cx: &Cx) -> Div {
         let current = self.catalog.current();
         let subtitle = match current {
-            Some(item) => format!("{} · {}", item.name, item.game_version),
+            Some(item) => self.i18n.with(
+                M::CurrentVersion,
+                &[("name", &item.name), ("version", &item.game_version)],
+            ),
             None => self
                 .catalog
                 .notice()
                 .map(|notice| self.catalog_notice(notice))
                 .unwrap_or_default(),
         };
-        let settings = button("版本设置").flex_1();
+        let settings = button(self.i18n.text(M::VersionSettings)).flex_1();
         let settings = if current.is_some() {
             link(
                 settings.border_color(rgb(BLUE)).text_color(rgb(BLUE)),
@@ -36,7 +40,7 @@ impl Launcher {
         } else {
             settings.into_any_element()
         };
-        let (title, subtitle) = self.session.label(subtitle);
+        let (title, subtitle) = self.session.label(&self.i18n, subtitle);
         let launch = column()
             .id("launch-game")
             .h(px(54.))
@@ -70,7 +74,7 @@ impl Launcher {
                 row()
                     .mt_2()
                     .child(link(
-                        button("版本选择")
+                        button(self.i18n.text(M::VersionSelection))
                             .flex_1()
                             .border_color(rgb(BLUE))
                             .text_color(rgb(BLUE)),
@@ -82,11 +86,18 @@ impl Launcher {
             )
     }
 
-    fn instance(item: &InstanceSummary) -> Div {
+    fn instance(&self, item: &InstanceSummary) -> Div {
         let description = if item.loader_version.is_empty() {
-            format!("Minecraft {}", item.game_version)
+            self.i18n
+                .with(M::Instance, &[("version", &item.game_version)])
         } else {
-            format!("Minecraft {}，{}", item.game_version, item.loader_version)
+            self.i18n.with(
+                M::InstanceLoader,
+                &[
+                    ("version", &item.game_version),
+                    ("loader", &item.loader_version),
+                ],
+            )
         };
         row()
             .gap_3()
@@ -102,35 +113,39 @@ impl Launcher {
 
     pub(super) fn versions(&self, cx: &Cx) -> Div {
         let side = sidebar(296.)
-            .child(small("文件夹列表").mx_3().mb_2())
+            .child(small(self.i18n.text(M::Folders)).mx_3().mb_2())
             .child(
                 column()
                     .border_l_4()
                     .border_color(rgb(BLUE))
                     .pl_3()
                     .text_color(rgb(BLUE))
-                    .child("游戏文件夹")
+                    .child(self.i18n.text(M::GameFolder))
                     .when_some(self.catalog.directory(), |s, path| {
                         s.child(small(path.display().to_string()).truncate())
                     }),
             )
-            .child(small("添加或导入").mx_3().mt_4())
+            .child(small(self.i18n.text(M::AddImport)).mx_3().mt_4())
             .child(option(
-                "新建 .minecraft 文件夹",
+                self.i18n.text(M::NewFolder),
                 "M2 6V20H22V6H11L9 3H2Z M2 10H22",
                 false,
             ))
-            .child(option("添加已有文件夹", "M12 4V20M4 12H20", false))
-            .child(option("导入整合包", CUBE, false));
+            .child(option(
+                self.i18n.text(M::AddFolder),
+                "M12 4V20M4 12H20",
+                false,
+            ))
+            .child(option(self.i18n.text(M::ImportPack), CUBE, false));
         let group = row()
             .id("group")
             .cursor_pointer()
             .justify_between()
             .hover(|s| s.text_color(rgb(BLUE)))
-            .child(heading(format!(
-                "本地版本 ({})",
-                self.catalog.items().len()
-            )))
+            .child(heading(
+                self.i18n
+                    .text_count(M::LocalVersions, self.catalog.items().len()),
+            ))
             .child(icon(if self.collapsed {
                 DOWN
             } else {
@@ -142,7 +157,7 @@ impl Launcher {
             }));
         let list = card().gap_1().child(group).when(!self.collapsed, |s| {
             s.children(self.catalog.items().iter().enumerate().map(|(i, item)| {
-                Self::instance(item)
+                self.instance(item)
                     .id(("instance", i))
                     .p_2()
                     .rounded_md()
@@ -157,7 +172,7 @@ impl Launcher {
                     }))
             }))
         });
-        div().flex().size_full().child(side).child(
+        sidebar_page(side).child(
             content("versions-list")
                 .when_some(self.catalog.notice(), |s, notice| {
                     s.child(card().child(small(self.catalog_notice(notice))))
@@ -168,43 +183,51 @@ impl Launcher {
 
     pub(super) fn overview(&self) -> Div {
         let side = sidebar(138.)
-            .child(option("概览", CUBE, true))
-            .child(option("设置", GEAR, false))
+            .child(option(self.i18n.text(M::Overview), CUBE, true))
+            .child(option(self.i18n.text(M::NavSettings), GEAR, false))
             .child(option(
-                "修改",
+                self.i18n.text(M::Modify),
                 "M3 21 5 15 17 3 21 7 9 19Z M14 6 18 10",
                 false,
             ))
-            .child(option("Mod 管理", MOD, false))
-            .child(option("导出", CUBE, false));
+            .child(option(self.i18n.text(M::ManageMods), MOD, false))
+            .child(option(self.i18n.text(M::Export), CUBE, false));
         let body = content("overview-list")
             .child(
                 card()
                     .py_3()
-                    .children(self.catalog.current().map(Self::instance)),
+                    .children(self.catalog.current().map(|item| self.instance(item))),
             )
             .child(
                 card()
-                    .child(heading("个性化"))
-                    .child(field("图标", "自动"))
-                    .child(field("分类", "自动"))
-                    .child(actions(&["修改版本名", "修改版本描述", "加入收藏夹"])),
+                    .child(heading(self.i18n.text(M::Personalize)))
+                    .child(field(self.i18n.text(M::Icon), self.i18n.text(M::Auto)))
+                    .child(field(self.i18n.text(M::Category), self.i18n.text(M::Auto)))
+                    .child(actions([
+                        self.i18n.text(M::Rename),
+                        self.i18n.text(M::EditDescription),
+                        self.i18n.text(M::Favorite),
+                    ])),
             )
-            .child(card().child(heading("快捷方式")).child(actions(&[
-                "版本文件夹",
-                "存档文件夹",
-                "Mod 文件夹",
-                "截图文件夹",
-            ])))
             .child(
-                card().child(heading("高级管理")).child(
-                    actions(&["导出启动脚本", "补全文件"]).child(
-                        button("删除版本")
+                card()
+                    .child(heading(self.i18n.text(M::Shortcuts)))
+                    .child(actions([
+                        self.i18n.text(M::VersionFolder),
+                        self.i18n.text(M::SavesFolder),
+                        self.i18n.text(M::ModsFolder),
+                        self.i18n.text(M::ScreenshotsFolder),
+                    ])),
+            )
+            .child(
+                card().child(heading(self.i18n.text(M::Advanced))).child(
+                    actions([self.i18n.text(M::ExportScript), self.i18n.text(M::Repair)]).child(
+                        button(self.i18n.text(M::DeleteVersion))
                             .text_color(rgb(0xc37979))
                             .border_color(rgb(0xeacaca)),
                     ),
                 ),
             );
-        div().flex().size_full().child(side).child(body)
+        sidebar_page(side).child(body)
     }
 }

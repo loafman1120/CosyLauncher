@@ -3,7 +3,7 @@ mod downloads;
 mod input;
 mod launch;
 mod login;
-mod placeholders;
+mod preferences;
 mod session;
 mod vanilla;
 use crate::i18n::{I18n, MessageId};
@@ -38,6 +38,7 @@ pub(crate) struct Launcher {
     vanilla: vanilla::Vanilla,
     session: session::Session,
     page: Page,
+    preferences: preferences::Preferences,
     collapsed: bool,
     community: community::Browser,
     pub(crate) i18n: I18n,
@@ -52,6 +53,7 @@ impl Launcher {
             vanilla: vanilla::Vanilla::default(),
             session: session::Session::Idle,
             page: Page::Home,
+            preferences: Default::default(),
             collapsed: false,
             community: community::Browser::default(),
             i18n,
@@ -70,7 +72,11 @@ impl Launcher {
     pub fn start(demo: Demo, i18n: I18n, cx: &mut Cx) -> Self {
         let mut app = Self::new(demo, i18n);
         app.restore_login(cx);
-        app.community.inputs = Some([cx.new(input::Input::new), cx.new(input::Input::version)]);
+        app.init_preferences(cx);
+        app.community.inputs = Some([
+            cx.new(input::Input::new),
+            cx.new(|cx| input::Input::version(app.i18n.text(MessageId::VersionHint), cx)),
+        ]);
         if let Some(root) = app.catalog.directory().map(ToOwned::to_owned) {
             let worker = tokio::task::spawn_blocking(move || discovery::scan(&root));
             cx.spawn(async move |this, cx| {
@@ -80,7 +86,7 @@ impl Launcher {
                     .and_then(|r| r);
                 let _ = this.update(cx, |app, cx| {
                     if app.catalog.loading() {
-                        app.catalog.finish(result);
+                        app.catalog.finish(&app.i18n, result);
                     }
                     cx.notify();
                 });
@@ -125,11 +131,8 @@ impl Launcher {
                 Page::Overview => self.catalog.current().map_or_else(
                     || self.i18n.text(MessageId::VersionSettings),
                     |item| {
-                        format!(
-                            "{} - {}",
-                            self.i18n.text(MessageId::VersionSettings),
-                            item.name
-                        )
+                        self.i18n
+                            .with(MessageId::SettingsTitle, &[("name", &item.name)])
                     },
                 ),
                 Page::Detail(i) => self.community.projects[i].title.clone(),
@@ -175,7 +178,7 @@ impl Launcher {
                 ))
                 .child(link(
                     tab(
-                        !home,
+                        matches!(self.page, Page::Vanilla | Page::Mods),
                         self.i18n.text(MessageId::NavDownloads),
                         "M12 2V16M6 10 12 16 18 10M3 16V21H21V16",
                     ),
@@ -225,7 +228,7 @@ impl Render for Launcher {
         let body = match self.page {
             Page::Home => self.home(cx).into_any_element(),
             Page::Settings => self.settings(cx).into_any_element(),
-            Page::More => self.more().into_any_element(),
+            Page::More => self.more(cx).into_any_element(),
             Page::Versions => self.versions(cx).into_any_element(),
             Page::Overview => self.overview().into_any_element(),
             Page::Vanilla | Page::Mods => self.downloads(cx).into_any_element(),
@@ -261,10 +264,13 @@ mod tests {
                 loader_version: String::new(),
             })
             .collect();
-        launcher.catalog.finish(Ok(discovery::ScanReport {
-            versions,
-            issues: 0,
-        }));
+        launcher.catalog.finish(
+            &launcher.i18n,
+            Ok(discovery::ScanReport {
+                versions,
+                issues: 0,
+            }),
+        );
         let count = launcher.catalog.items().len();
         launcher.select(count);
         assert_eq!(launcher.page, Page::Versions);

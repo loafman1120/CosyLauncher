@@ -36,6 +36,7 @@ pub enum Failure {
 }
 
 pub struct RunningGame {
+    exited: String,
     running: Running,
     session_id: u128,
     log: tokio::fs::File,
@@ -60,7 +61,7 @@ pub(crate) fn is_modded(game: &launcher_core::repository::Resolved<'_>) -> bool 
 }
 
 impl Request {
-    pub async fn start(self) -> Result<RunningGame, Failure> {
+    pub async fn start(self, [started, exited]: [String; 2]) -> Result<RunningGame, Failure> {
         let Self {
             root,
             version,
@@ -131,8 +132,9 @@ impl Request {
             .await
             .map_err(|_| Failure::Files)?;
         let running = prepared.spawn().map_err(|_| Failure::Spawn)?;
-        tracing::info!(session_id, version = %version, "游戏进程已启动");
+        tracing::info!(session_id, version = %version, "{}",started);
         Ok(RunningGame {
+            exited,
             running,
             session_id,
             log,
@@ -182,7 +184,7 @@ pub async fn wait(mut game: RunningGame) -> Result<(), Failure> {
         .wait()
         .await
         .map_err(|_| Failure::Worker)?;
-    tracing::info!(session_id = game.session_id, exit_code = ?status.code(), "游戏进程已退出");
+    tracing::info!(session_id = game.session_id, exit_code = ?status.code(), "{}",game.exited);
     write_session_log(
         &mut game.log,
         format!("[session] exit={:?}\n", status.code()).as_bytes(),

@@ -43,7 +43,11 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 tracing::error!("failed to load embedded translation resources");
                 return;
             };
-            tracing::info!(locale = i18n.locale().language_tag(), "启动 CosyLauncher");
+            tracing::info!(
+                locale = i18n.locale().language_tag(),
+                "{}",
+                i18n.text(i18n::MessageId::LogStart)
+            );
             cx.open_window(options, move |window, cx| {
                 let title = i18n.text(i18n::MessageId::AppTitle);
                 window.set_window_title(&title);
