@@ -239,11 +239,7 @@ impl Resolved<'_> {
             }
         }
         args.extend(options.game_args);
-        let required_java = self
-            .layers
-            .iter()
-            .rev()
-            .find_map(|m| m.java_version.as_ref().map(|v| v.major_version));
+        let required_java = self.java_constraints(p).minimum;
         Ok(LaunchPlan {
             java: options.java.to_owned(),
             directory,

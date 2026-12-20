@@ -32,13 +32,71 @@ impl Notice {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Vanilla {
     pub(super) versions: Vec<Release>,
     network: Option<Downloader>,
     loading: bool,
     active: Option<Installation>,
     message: Option<Notice>,
+    expanded: [bool; 5],
+}
+
+impl Default for Vanilla {
+    fn default() -> Self {
+        Self {
+            versions: Vec::new(),
+            network: None,
+            loading: false,
+            active: None,
+            message: None,
+            expanded: [true, false, false, false, false],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseGroup {
+    Latest,
+    Release,
+    Snapshot,
+    Old,
+    AprilFools,
+}
+
+impl ReleaseGroup {
+    const ALL: [Self; 5] = [
+        Self::Latest,
+        Self::Release,
+        Self::Snapshot,
+        Self::Old,
+        Self::AprilFools,
+    ];
+    fn label(self) -> M {
+        match self {
+            Self::Latest => M::LatestVersion,
+            Self::Release => M::ReleaseGroup,
+            Self::Snapshot => M::SnapshotGroup,
+            Self::Old => M::OldGroup,
+            Self::AprilFools => M::AprilFoolsGroup,
+        }
+    }
+}
+
+fn is_april_fools(id: &str) -> bool {
+    id == "1.RV-Pre1" || id == "15w14a" || id.contains("potato") || id.contains("craftmine")
+}
+
+fn release_group(release: &Release, is_latest: bool) -> ReleaseGroup {
+    if is_latest {
+        return ReleaseGroup::Latest;
+    }
+    match release.kind.as_str() {
+        "release" => ReleaseGroup::Release,
+        "snapshot" if is_april_fools(&release.id) => ReleaseGroup::AprilFools,
+        "snapshot" => ReleaseGroup::Snapshot,
+        "old_beta" | "old_alpha" => ReleaseGroup::Old,
+        _ => ReleaseGroup::Old,
+    }
 }
 
 struct Installation {
@@ -301,23 +359,65 @@ impl Launcher {
         if page.versions.is_empty() {
             return body;
         }
-        body.child(
-            uniform_list(
-                "official-versions",
-                page.versions.len(),
-                cx.processor(|app, range: std::ops::Range<usize>, _, cx| {
-                    range.map(|i| app.release_row(i, cx)).collect::<Vec<_>>()
-                }),
-            )
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .p_2()
-            .gap_1()
-            .bg(rgb(WHITE))
-            .rounded_lg()
-            .shadow_md(),
-        )
+        let groups = ReleaseGroup::ALL.map(|group| {
+            page.versions
+                .iter()
+                .enumerate()
+                .filter_map(|(index, release)| {
+                    (release_group(release, index == 0) == group).then_some(index)
+                })
+                .collect::<Vec<_>>()
+        });
+        let list = column()
+            .gap_3()
+            .children(
+                groups
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(group_index, indices)| {
+                        if indices.is_empty() {
+                            return None;
+                        }
+                        let group = ReleaseGroup::ALL[group_index];
+                        let expanded = page.expanded[group_index];
+                        let header = row()
+                            .id(("release-group", group_index))
+                            .h(px(48.))
+                            .px_4()
+                            .rounded_md()
+                            .bg(rgb(WHITE))
+                            .shadow_sm()
+                            .cursor_pointer()
+                            .justify_between()
+                            .child(heading(self.i18n.text(group.label())).text_size(px(16.)))
+                            .child(icon(if expanded { UP } else { DOWN }).text_color(rgb(0x344250)))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.vanilla.expanded[group_index] =
+                                    !app.vanilla.expanded[group_index];
+                                cx.notify();
+                            }));
+                        let card = column().flex_none().child(header);
+                        Some(if expanded {
+                            card.child(
+                                column()
+                                    .mt_1()
+                                    .p_2()
+                                    .gap_1()
+                                    .bg(rgb(WHITE))
+                                    .rounded_lg()
+                                    .shadow_md()
+                                    .children(
+                                        indices
+                                            .into_iter()
+                                            .map(|index| self.release_row(index, cx)),
+                                    ),
+                            )
+                        } else {
+                            card
+                        })
+                    }),
+            );
+        body.child(list)
     }
 
     fn release_row(&self, index: usize, cx: &Cx) -> Div {
@@ -387,5 +487,48 @@ impl Launcher {
                         .on_click(cx.listener(move |app, _, _, cx| app.install_vanilla(index, cx)))
                 }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Release, ReleaseGroup, release_group};
+
+    fn release(id: &str, kind: &str) -> Release {
+        Release {
+            id: id.into(),
+            url: String::new(),
+            sha1: String::new(),
+            kind: kind.into(),
+            release_time: String::new(),
+        }
+    }
+
+    #[test]
+    fn release_group_keeps_latest_separate_from_formal_releases() {
+        assert_eq!(
+            release_group(&release("1.21.4", "release"), true),
+            ReleaseGroup::Latest
+        );
+        assert_eq!(
+            release_group(&release("1.20.6", "release"), false),
+            ReleaseGroup::Release
+        );
+    }
+
+    #[test]
+    fn release_group_classifies_snapshot_variants() {
+        assert_eq!(
+            release_group(&release("24w14potato", "snapshot"), false),
+            ReleaseGroup::AprilFools
+        );
+        assert_eq!(
+            release_group(&release("24w13a", "snapshot"), false),
+            ReleaseGroup::Snapshot
+        );
+        assert_eq!(
+            release_group(&release("b1.7.3", "old_beta"), false),
+            ReleaseGroup::Old
+        );
     }
 }

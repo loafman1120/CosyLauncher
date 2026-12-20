@@ -42,11 +42,11 @@ impl<'a> Platform<'a> {
     pub fn runtime_key(&self) -> Result<&'static str> {
         match (self.os, self.arch, self.bits) {
             ("windows", "aarch64" | "arm64", _) => Ok("windows-arm64"),
-            ("windows", _, 64) => Ok("windows-x64"),
-            ("windows", _, 32) => Ok("windows-x86"),
+            ("windows", "amd64" | "x86_64" | "x64", 64) => Ok("windows-x64"),
+            ("windows", "i386" | "x86" | "i686", 32) => Ok("windows-x86"),
             ("osx", "aarch64" | "arm64", _) => Ok("mac-os-arm64"),
-            ("osx", _, _) => Ok("mac-os"),
-            ("linux", "amd64" | "x86_64", 64) => Ok("linux"),
+            ("osx", "amd64" | "x86_64" | "x64", 64) => Ok("mac-os"),
+            ("linux", "amd64" | "x86_64" | "x64", 64) => Ok("linux"),
             ("linux", "x86" | "i386", 32) => Ok("linux-i386"),
             _ => Err(crate::Error::Invalid("Mojang runtime platform")),
         }

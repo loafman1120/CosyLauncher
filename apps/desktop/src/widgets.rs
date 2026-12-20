@@ -6,6 +6,7 @@ pub const MUTED: u32 = 0x788899;
 pub const PALE: u32 = 0xe6f3ff;
 pub const CUBE: &str = "M12 2 22 7 22 17 12 22 2 17 2 7Z M2 7 12 12 22 7 M12 12V22";
 pub const DOWN: &str = "M6 9 12 15 18 9";
+pub const UP: &str = "M6 15 12 9 18 15";
 pub const GRID: &str = "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z";
 pub const GEAR: &str = "M7 3H17L22 12 17 21H7L2 12Z M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12";
 pub const MOD: &str =

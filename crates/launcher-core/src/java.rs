@@ -1,4 +1,4 @@
-//! Discovery from release files and Mojang runtime installation.
+//! Java discovery, Minecraft compatibility and managed Mojang and Foojay runtimes.
 use crate::{
     Error, Result, archive::relative, download::Transfer, install::Installer, manifest::JavaVersion,
 };
@@ -10,7 +10,19 @@ use std::{
 use tokio::fs;
 
 const RUNTIMES: &str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+mod constraints;
+mod disco;
+mod repository;
+pub use constraints::{JavaConstraints, JavaWarning};
+pub use disco::{Candidate, Distribution, PackageType};
+pub use repository::JavaRepository;
+
+#[derive(Debug)]
 pub struct Java {
+    pub version: String,
+    pub vendor: String,
+    pub os: String,
+    pub package: PackageType,
     pub binary: PathBuf,
     pub major: u32,
     pub architecture: String,
@@ -19,11 +31,41 @@ pub fn major(version: &str) -> Option<u32> {
     version
         .strip_prefix("1.")
         .unwrap_or(version)
-        .split(['.', '-', '_', '+'])
+        .split(|c: char| !c.is_ascii_digit())
         .next()?
-        .parse()
+        .parse::<u32>()
         .ok()
+        .filter(|&v| v > 0)
 }
+// Mojang jlink images can omit both OS_ARCH and OS_NAME.
+fn binary_platform(path: &Path) -> Option<(&'static str, &'static str)> {
+    use object::{Architecture, BinaryFormat, Object};
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(16 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let file = object::File::parse(bytes.as_slice()).ok()?;
+    let arch = match file.architecture() {
+        Architecture::I386 => "x86",
+        Architecture::X86_64 => "x86_64",
+        Architecture::Aarch64 => "aarch64",
+        Architecture::Arm => "arm",
+        Architecture::Riscv64 => "riscv64",
+        Architecture::S390x => "s390x",
+        _ => return None,
+    };
+    let os = match file.format() {
+        BinaryFormat::Pe => "windows",
+        BinaryFormat::MachO => "macos",
+        BinaryFormat::Elf => "linux",
+        _ => return None,
+    };
+    Some((os, arch))
+}
+
 impl Java {
     /// Return the GUI Java entry point on Windows when the runtime provides one.
     /// `javaw.exe` suppresses the separate console window for desktop games.
@@ -45,9 +87,8 @@ impl Java {
                 .find_map(|s| s.strip_prefix(key))
                 .map(|v| v.trim_matches('"'))
         };
-        let major = get("JAVA_VERSION=")
-            .and_then(major)
-            .ok_or(Error::Invalid("JAVA_VERSION"))?;
+        let version = get("JAVA_VERSION=").ok_or(Error::Invalid("JAVA_VERSION"))?;
+        let major = major(version).ok_or(Error::Invalid("JAVA_VERSION"))?;
         let binary = home.join(if cfg!(windows) {
             "bin/java.exe"
         } else {
@@ -56,10 +97,29 @@ impl Java {
         if !binary.is_file() {
             return Err(Error::Invalid("Java executable"));
         }
+        let (os, architecture) = match (get("OS_NAME="), get("OS_ARCH=")) {
+            (Some(os), Some(arch)) => (os, arch),
+            (os, arch) => binary_platform(&binary)
+                .unwrap_or((os.unwrap_or_default(), arch.unwrap_or_default())),
+        };
+        let jdk = home
+            .join(if cfg!(windows) {
+                "bin/javac.exe"
+            } else {
+                "bin/javac"
+            })
+            .is_file();
+        let fx = get("MODULES=").is_some_and(|v| v.contains("javafx."))
+            || home.join("lib/ext/jfxrt.jar").is_file()
+            || home.join("jre/lib/ext/jfxrt.jar").is_file();
         Ok(Self {
+            version: version.into(),
+            vendor: get("IMPLEMENTOR=").unwrap_or_default().into(),
+            os: os.into(),
+            package: PackageType::new(jdk, fx),
             binary,
             major,
-            architecture: get("OS_ARCH=").unwrap_or_default().into(),
+            architecture: architecture.into(),
         })
     }
     pub fn discover(extra: &[PathBuf]) -> Vec<Self> {
@@ -78,13 +138,70 @@ impl Java {
                 }
             }
         }
-        for dir in [
-            "/usr/lib/jvm",
-            "/Library/Java/JavaVirtualMachines",
-            "C:/Program Files/Java",
-            "C:/Program Files/Eclipse Adoptium",
-            "C:/Program Files/Microsoft",
-        ] {
+        let mut roots = Vec::new();
+        #[cfg(windows)]
+        {
+            for key in [
+                "ProgramFiles",
+                "ProgramFiles(x86)",
+                "ProgramW6432",
+                "LOCALAPPDATA",
+            ] {
+                if let Some(dir) = std::env::var_os(key) {
+                    let mut dir = PathBuf::from(dir);
+                    if key == "LOCALAPPDATA" {
+                        dir.push("Programs")
+                    }
+                    roots.extend(
+                        [
+                            "Java",
+                            "Eclipse Adoptium",
+                            "Microsoft",
+                            "BellSoft",
+                            "Amazon Corretto",
+                            "Zulu",
+                            "Semeru",
+                            "IBM",
+                            "GraalVM",
+                            "AdoptOpenJDK",
+                        ]
+                        .map(|name| dir.join(name)),
+                    );
+                }
+            }
+            for prefix in [r"SOFTWARE\JavaSoft", r"SOFTWARE\WOW6432Node\JavaSoft"] {
+                for kind in [
+                    "JDK",
+                    "JRE",
+                    "Java Development Kit",
+                    "Java Runtime Environment",
+                ] {
+                    if let Ok(key) =
+                        windows_registry::LOCAL_MACHINE.open(format!(r"{prefix}\{kind}"))
+                        && let Ok(keys) = key.keys()
+                    {
+                        for child in keys {
+                            if let Ok(home) = key.open(child).and_then(|k| k.get_string("JavaHome"))
+                            {
+                                homes.push(home.into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        roots.extend(
+            ["/usr/lib/jvm", "/usr/java", "/opt/java", "/usr/lib64/jvm"].map(PathBuf::from),
+        );
+        #[cfg(target_os = "macos")]
+        roots.push(PathBuf::from("/Library/Java/JavaVirtualMachines"));
+        if let Some(home) = std::env::home_dir() {
+            roots.extend([".jdks", ".sdkman/candidates/java", ".jabba/jdk"].map(|p| home.join(p)));
+            #[cfg(target_os = "macos")]
+            roots.push(home.join("Library/Java/JavaVirtualMachines"));
+        }
+        for dir in roots {
             if let Ok(children) = std::fs::read_dir(dir) {
                 for entry in children.flatten() {
                     homes.push(entry.path());
@@ -92,6 +209,7 @@ impl Java {
                 }
             }
         }
+        let mut homes: Vec<_> = homes.iter().filter_map(|p| p.canonicalize().ok()).collect();
         homes.sort();
         homes.dedup();
         let mut found: Vec<_> = homes.iter().filter_map(|p| Self::inspect(p).ok()).collect();
@@ -244,3 +362,6 @@ impl Installer<'_> {
         Ok(java)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -163,14 +163,15 @@ impl Repository {
     }
 }
 impl Resolved<'_> {
-    pub fn summary(&self) -> InstanceSummary {
+    pub(crate) fn components(&self) -> (&str, BTreeMap<&str, &str>) {
         let mut game = self.base;
         let mut loaders = BTreeMap::new();
         for m in &self.layers {
             if let (Some(id), Some(version)) = (m.id.as_deref(), m.version.as_deref()) {
                 match id {
-                    "game" | "minecraft" => game = version,
-                    "fabric" | "quilt" | "forge" | "neoforge" | "optifine" | "liteloader" => {
+                    "game" | "minecraft" | "net.minecraft" => game = version,
+                    "fabric" | "quilt" | "forge" | "cleanroom" | "neoforge" | "optifine"
+                    | "liteloader" => {
                         loaders.insert(id, version);
                     }
                     _ => {}
@@ -187,6 +188,7 @@ impl Resolved<'_> {
                     ("net.fabricmc", "fabric-loader") => "fabric",
                     ("org.quiltmc", "quilt-loader") => "quilt",
                     ("net.minecraftforge", "forge" | "fmlloader") => "forge",
+                    ("com.cleanroommc", "cleanroom") => "cleanroom",
                     ("net.neoforged", "neoforge") => "neoforge",
                     ("optifine", "OptiFine") => "optifine",
                     ("com.mumfrey", "liteloader") => "liteloader",
@@ -207,6 +209,10 @@ impl Resolved<'_> {
                 loaders.insert(name, version);
             }
         }
+        (game, loaders)
+    }
+    pub fn summary(&self) -> InstanceSummary {
+        let (game, loaders) = self.components();
         InstanceSummary {
             name: self.id.to_owned(),
             game_version: game.to_owned(),

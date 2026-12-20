@@ -9,7 +9,7 @@ use launcher_core::{
     account::Account,
     download::Downloader,
     install::{Installer, Running},
-    java::Java,
+    java::{Java, JavaRepository},
     launch::Isolation,
     manifest::Platform,
     repository::Repository,
@@ -71,10 +71,17 @@ impl Request {
 
         let directory = root.clone();
         let (repo, runtimes) = tokio::task::spawn_blocking(move || {
-            (Repository::scan(&directory, || false), Java::discover(&[]))
+            let runtimes = dirs::data_local_dir()
+                .map(|dir| JavaRepository::new(dir.join("CosyLauncher/java")).discover())
+                .transpose()?;
+            Ok::<_, Error>((
+                Repository::scan(&directory, || false),
+                runtimes.unwrap_or_else(|| Java::discover(&[])),
+            ))
         })
         .await
-        .map_err(|_| Failure::Worker)?;
+        .map_err(|_| Failure::Worker)?
+        .map_err(|_| Failure::Files)?;
         let repo = repo.map_err(|_| Failure::Files)?;
         let game = repo.resolve(&version).map_err(|_| Failure::Version)?;
         // Preserve the desktop's current MODDED default. HMCL itself defaults to a
@@ -83,16 +90,11 @@ impl Request {
         let run = isolation
             .directory(&root, &version, is_modded(&game))
             .map_err(|_| Failure::Version)?;
-        let major = game
-            .layers
-            .iter()
-            .rev()
-            .find_map(|layer| layer.java_version.as_ref().map(|java| java.major_version))
-            .unwrap_or(8);
-        let java = runtimes
-            .into_iter()
-            .find(|java| java.major == major)
-            .ok_or(Failure::Java(major))?;
+        let platform = Platform::current();
+        let constraints = game.java_constraints(&platform);
+        let java = constraints
+            .select(&runtimes)
+            .ok_or(Failure::Java(constraints.preferred))?;
         // The launch button is also the first repair entry point for an instance.
         // Use the regular downloader here so a discovered version can complete its
         // missing libraries and assets before Java is spawned.
@@ -109,7 +111,7 @@ impl Request {
                 &account,
                 &java.gui_binary(),
                 &run,
-                Platform::current(),
+                platform,
                 Default::default(),
             )
             .await

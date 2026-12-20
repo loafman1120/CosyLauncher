@@ -4,10 +4,10 @@
 
 本报告重新对照 CosyLauncher `crates/launcher-core` 与 HMCL `HMCLCore` 的全部 Java 功能包、测试和主要资源。
 
-- CosyLauncher 审计基线为提交 `e73e598`
+- CosyLauncher 审计基线为提交 `893cf75`
 - HMCL 审计基线为提交 `2ab99ebef`
 - HMCLCore 有 437 个 Java 源文件、33 个主要资源文件和 57 个测试类
-- CosyLauncher 核心有 28 个 Rust 源文件和 23 个测试函数
+- CosyLauncher 核心有 28 个 Rust 源文件和 23 个测试函数，其中当前工作区测试有 21 个通过、2 个因外部授权或系统凭据而忽略
 
 “已实现”表示核心有可以调用的实现。“部分实现”表示只有解析、基础路径或单一服务流程，不能等同于 HMCL 的完整能力。“未实现”表示目前没有对应核心模块。
 
@@ -22,7 +22,7 @@ CosyLauncher 已经完成现代 Minecraft 版本的基础骨架，包括版本�
 3. Mod、资源包、数据包和整合包的完整生命周期
 4. 账号扩展、平台工具、通用基础设施和完整测试体系
 
-上次审计后已确认新增的能力包括账号保存/恢复、图片加载、社区目录分类、下载统计、启动隔离、部分库 successor 替换以及核心测试。下文不再把这些内容列为“未实现”。
+本轮以当前提交重新核对。账号保存/恢复、图片加载、社区目录分类、下载统计、启动隔离、部分库 successor 替换以及核心测试都按现状计入已实现或部分实现，不再把它们列为完全缺失。
 
 ## 按 HMCLCore 包的对照
 
@@ -60,7 +60,7 @@ HMCL 有事件对象、事件管理器和事件优先级。CosyLauncher 目前�
 
 CosyLauncher 已有版本仓库扫描、清单解析、继承和 patch 合并、库依赖筛选、资产索引、启动参数、基础隔离策略和崩溃原因初步分析。文件层已经包含若干库 successor 替换规则，不能再把库替换整体列为完全缺失。
 
-仍缺少 `LaunchManifestNormalizer` 的完整 LaunchWrapper、ModLauncher 和 BootstrapLauncher 修复，完整 Java 版本约束，实例草稿/提交/回滚/重命名，版本组件分析，Quick Play、代理、渲染器和进程优先级模型，世界完整管理，游戏 dump，Cleanroom 和更多遗留版本兼容逻辑。
+仍缺少 `LaunchManifestNormalizer` 的完整 LaunchWrapper、ModLauncher 和 BootstrapLauncher 修复，实例草稿/提交/回滚/重命名，版本组件分析，Quick Play、代理、渲染器和进程优先级模型，世界完整管理，游戏 dump，Cleanroom 和更多遗留版本兼容逻辑。
 
 参考 HMCL `game/DefaultGameRepository.java`、`DefaultGameRepositoryDraft.java`、`DefaultGameInstance.java`、`LaunchManifestNormalizer.java`、`JavaVersionConstraint.java`、`GameComponentAnalyzer.java`、`GameDumpGenerator.java`。
 
@@ -74,9 +74,9 @@ CosyLauncher 已有有大小限制的本地、字节和 HTTP(S) 图片读取，�
 
 ### `java`，部分实现
 
-CosyLauncher 已有 Java Home 检查、版本提取、系统路径扫描、架构字段和 Mojang Runtime 安装。
+已接入 Java 约束推导和桌面自动选择。核心支持系统发现、外部路径登记、托管安装、校验、修复、升级和卸载，提供 Mojang 和 Foojay Disco 六个发行版的接口。详见 [Java 调查与验证](java-investigation.md)。
 
-仍缺少 JavaRepository 的统一 Java 列表和持久化，Disco Java API、多发行版和 Java 包类型，下载候选与平台架构匹配，Java 版本约束推导，运行时缓存、修复和升级，以及各平台完整运行时目录策略。
+仍需补充历史快照识别、Linux 和 macOS 真机验证、更多发行版安装验证与桌面管理入口。
 
 参考 HMCL `java/JavaRepository.java`、`download/java/disco/`、`download/java/mojang/`、`game/JavaVersionConstraint.java`。
 
@@ -122,6 +122,8 @@ CosyLauncher 使用 Tokio、取消令牌、下载通道和 `spawn_blocking`，�
 
 CosyLauncher 已有少量路径、版本比较、压缩、NBT、下载和错误工具。仍缺少 HMCL 的版本范围和 Jar 版本检测，PortablePath、HostAndPort、ServerAddress，ZIP/TAR 文件树，HTTP/TLS/HTTP Server，JSON Schema 和原始 JSON 保留，Base64/MurmurHash/Zlib，事件回调，不可变集合，日志事件，ASM、NBT、皮肤标准化和图像辅助工具。
 
+CosyLauncher 的 `archive.rs` 是核心内部模块，主要提供 ZIP 相对路径校验、解压和原生库处理。它没有 HMCL `ArchiveFileTree`、`TarFileTree`、`ZipFileTree` 的公开文件树抽象，也没有 TAR 支持。
+
 参考 HMCL `util/` 下的 158 个 Java 文件，重点包括 `util/io/`、`util/versioning/`、`util/gson/`、`util/platform/`、`util/tree/` 和 `util/skin/`。
 
 ## 安装器对照
@@ -142,16 +144,20 @@ CosyLauncher 已新增操作系统版本、CPU、显卡、内存、页面文件�
 
 CosyLauncher 核心当前有 23 个测试函数，主要覆盖账号保存/恢复、账号授权、下载缓存和取消、图片解码、平台供应商和 Windows 版本解析。HMCLCore 有 57 个测试类，另外还有约 92 个日志/崩溃报告等测试资源。
 
-CosyLauncher 仍缺少多层继承、patch 优先级、历史清单修复、Java 版本约束、资产/原生库、缓存/续传、加载器安装、账号失败、Mod 依赖、整合包回滚、世界/服务器/Schematic、平台失败和崩溃日志脱敏测试。
+CosyLauncher 仍缺少多层继承、patch 优先级、历史清单修复、资产/原生库、缓存/续传、加载器安装、账号失败、Mod 依赖、整合包回滚、世界/服务器/Schematic、平台失败和崩溃日志脱敏测试。
 
 HMCLCore 还有语言表、默认脚本、皮肤图片、平台数据库和测试证书等资源。CosyLauncher 没有对应的资源加载、国际化、皮肤资源和平台数据库模块。是否引入这些资源需要结合产品范围决定。
+
+## 当前桌面接入边界
+
+桌面端目前已经接入版本扫描、账号登录和恢复、原版目录浏览与安装、社区项目搜索/文件下载、基础启动会话、图片艺术图加载和国际化。核心中仍未接入桌面的功能包括 Mod 本地管理、资源包和数据包管理、整合包完整更新、世界管理、服务器编辑、Java Runtime 下载入口、Schematic 详情、崩溃报告导出以及统一任务事件流。因此这些能力即使核心后续补齐，也还需要桌面状态和交互接入。
 
 ## 实现优先级
 
 ### P0，启动可靠性
 
 1. 建立清单标准化和历史版本兼容层
-2. 实现 Java 版本约束和完整启动参数策略
+2. 补齐完整启动参数策略
 3. 建立任务、缓存、依赖和修复模型
 4. 补齐 Forge、NeoForge、OptiFine 常见版本验证
 5. 为清单、下载、启动和安装补充失败场景测试
@@ -166,7 +172,7 @@ HMCLCore 还有语言表、默认脚本、皮肤图片、平台数据库和测�
 
 ### P2，平台和工具
 
-1. 完成 Java 多发行版和 Java 仓库
+1. 验证 Java 多发行版跨平台安装并接入桌面管理
 2. 完成世界管理、Schematic 专用解析和图像加载
 3. 完成事件总线、任务框架和通用网络工具
 4. 补齐 Windows、macOS、Linux 平台 API
