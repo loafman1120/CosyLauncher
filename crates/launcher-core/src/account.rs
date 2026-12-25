@@ -9,7 +9,8 @@ use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 mod saved;
-pub use saved::{LoginOutcome, LoginStore};
+pub use saved::{LoginOutcome, LoginStore, SavedProfile};
+pub use uuid::Uuid as ProfileId;
 pub mod yggdrasil;
 
 /// Only the operation is retained on access denial, never the response body or URL.
@@ -28,10 +29,12 @@ pub enum AuthStage {
 
 impl AuthStage {
     async fn send(self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        tracing::info!(stage = ?self, "authentication request started");
         let response = request
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await?;
+        tracing::info!(stage = ?self, status = response.status().as_u16(), "authentication response");
         self.check_access(response.status())?;
         Ok(response)
     }
@@ -274,7 +277,7 @@ impl Microsoft {
         remember: bool,
         cancel: &CancellationToken,
     ) -> Result<Account> {
-        let grant = self.authorize(login, cancel).await?;
+        let grant = self.authorize(login, cancel, || {}).await?;
         if remember {
             grant.persist(true).await
         } else {
@@ -295,20 +298,46 @@ impl Microsoft {
         Ok((success, data))
     }
 
-    async fn authorize(&self, login: DeviceLogin, cancel: &CancellationToken) -> Result<Grant> {
+    async fn authorize(
+        &self,
+        login: DeviceLogin,
+        cancel: &CancellationToken,
+        authorized: impl FnOnce(),
+    ) -> Result<Grant> {
         if login.client_id != self.client_id {
             return Err(Error::Auth("client mismatch"));
         }
+        let data =
+            Self::await_authorization(&login, cancel, authorized, || self.poll_device(&login))
+                .await?;
+        // The device code has been consumed. Bound the whole remaining network
+        // exchange independently of the user interaction and the keyring write.
+        tokio::select! {
+            _ = cancel.cancelled() => Err(Error::Cancelled),
+            result = tokio::time::timeout(Duration::from_secs(90), self.exchange(data, None)) =>
+                result.map_err(|_| Error::Auth("account exchange timeout"))?,
+        }
+    }
+
+    async fn await_authorization<F: Future<Output = Result<(bool, Value)>>>(
+        login: &DeviceLogin,
+        cancel: &CancellationToken,
+        authorized: impl FnOnce(),
+        mut poll_device: impl FnMut() -> F,
+    ) -> Result<Value> {
         let mut interval = login.interval;
         let poll = async {
             loop {
                 sleep(interval).await;
-                let (success, data) = self.poll_device(&login).await?;
+                let (success, data) = poll_device().await?;
                 if success {
                     return Ok(data);
                 }
                 match data["error"].as_str() {
-                    Some("authorization_pending") => continue,
+                    Some("authorization_pending") => {
+                        tracing::info!("device authorization pending");
+                        continue;
+                    }
                     Some("slow_down") => interval += Duration::from_secs(5),
                     Some("expired_token") => return Err(Error::Auth("device code expired")),
                     Some("authorization_declined" | "access_denied") => {
@@ -319,12 +348,16 @@ impl Microsoft {
             }
         };
         let data = tokio::select! {
-        _=cancel.cancelled()=>return Err(Error::Cancelled),
-        _=tokio::time::sleep_until(login.expires)=>return Err(Error::Auth("device code expired")),
-        result=poll=>result?
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            _ = tokio::time::sleep_until(login.expires) => return Err(Error::Auth("device code expired")),
+            result = poll => result?,
         };
-        tokio::select! {_=cancel.cancelled()=>Err(Error::Cancelled),result=self.exchange(data,None)=>result}
+        field(&data, "/access_token")?;
+        authorized();
+        Ok(data)
     }
+
     pub async fn refresh(&self, id: Uuid) -> Result<Account> {
         self.renew(id).await?.persist(false).await
     }
@@ -644,6 +677,51 @@ mod tests {
         sleep(device.interval).await;
         let (success, response) = client.poll_device(&device).await?;
         assert!(!success && response["error"] == "authorization_pending");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notify_only_after_pending_turns_into_valid_access() -> Result<()> {
+        let device = DeviceLogin {
+            verification_uri: String::new(),
+            user_code: String::new(),
+            code: Zeroizing::new(String::new()),
+            expires: Instant::now() + Duration::from_secs(5),
+            interval: Duration::ZERO,
+            client_id: String::new(),
+        };
+        let cancel = CancellationToken::new();
+        let mut polls = 0;
+        let mut notified = false;
+        Microsoft::await_authorization(
+            &device,
+            &cancel,
+            || notified = true,
+            || {
+                polls += 1;
+                std::future::ready(if polls == 1 {
+                    Ok((false, json!({"error":"authorization_pending"})))
+                } else {
+                    Ok((true, json!({"access_token":"synthetic"})))
+                })
+            },
+        )
+        .await?;
+        assert_eq!(polls, 2);
+        assert!(notified);
+        for response in [
+            (true, json!({})),
+            (false, json!({"error":"authorization_declined"})),
+        ] {
+            let result = Microsoft::await_authorization(
+                &device,
+                &cancel,
+                || panic!("invalid response must not signal success"),
+                || std::future::ready(Ok(response.clone())),
+            )
+            .await;
+            assert!(result.is_err());
+        }
         Ok(())
     }
 

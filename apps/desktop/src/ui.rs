@@ -247,6 +247,7 @@ impl Render for Launcher {
             ))
             .child(self.header(cx))
             .child(div().flex().flex_1().min_h_0().child(body))
+            .children(self.login_dialog(cx))
     }
 }
 #[cfg(test)]

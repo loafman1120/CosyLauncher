@@ -31,7 +31,9 @@ impl Launcher {
         let settings = button(self.i18n.text(M::VersionSettings)).flex_1();
         let settings = if current.is_some() {
             link(
-                settings.border_color(rgb(BLUE)).text_color(rgb(BLUE)),
+                settings
+                    .border_color(rgb(0x354251))
+                    .text_color(rgb(0x354251)),
                 "overview",
                 Page::Overview,
                 cx,
@@ -76,8 +78,8 @@ impl Launcher {
                     .child(link(
                         button(self.i18n.text(M::VersionSelection))
                             .flex_1()
-                            .border_color(rgb(BLUE))
-                            .text_color(rgb(BLUE)),
+                            .border_color(rgb(0x354251))
+                            .text_color(rgb(0x354251)),
                         "versions",
                         Page::Versions,
                         cx,

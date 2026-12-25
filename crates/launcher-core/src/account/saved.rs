@@ -1,4 +1,4 @@
-//! One selected Java profile per public client. Only the keyring receives secrets.
+//! Saved Java profiles scoped to one public client. Only the keyring receives secrets.
 use super::{Account, DeviceLogin, Grant, Microsoft, save_secret};
 use crate::{CancellationToken, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -18,39 +18,45 @@ enum Mode {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct SavedProfile {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Index {
     version: u32,
-    profile: String,
+    profile: Uuid,
     mode: Mode,
+    profiles: Vec<SavedProfile>,
 }
 
 impl Index {
-    fn read(path: &Path) -> Result<Option<(Uuid, Mode)>> {
+    fn read(path: &Path) -> Result<Option<Self>> {
         let data = match fs::read(path) {
             Ok(data) => data,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         let index: Self = serde_json::from_slice(&data)?;
-        let id = Uuid::parse_str(&index.profile)
-            .ok()
-            .filter(|id| !id.is_nil() && index.version == 1)
-            .ok_or(Error::Auth("invalid account index"))?;
-        Ok(Some((id, index.mode)))
+        let mut ids = std::collections::HashSet::new();
+        if index.version != 2
+            || index
+                .profiles
+                .iter()
+                .any(|p| p.id.is_nil() || p.name.trim().is_empty() || !ids.insert(p.id))
+            || !ids.contains(&index.profile)
+        {
+            return Err(Error::Auth("invalid account index"));
+        }
+        Ok(Some(index))
     }
 
-    fn write(path: &Path, id: Uuid, mode: Mode) -> Result<()> {
+    fn write(&self, path: &Path) -> Result<()> {
         let dir = path.parent().ok_or(Error::Auth("invalid account index"))?;
         fs::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(
-            &mut file,
-            &Self {
-                version: 1,
-                profile: id.to_string(),
-                mode,
-            },
-        )?;
+        serde_json::to_writer(&mut file, self)?;
         file.as_file().sync_all()?;
         file.persist(path).map_err(|e| e.error)?;
         Ok(())
@@ -70,18 +76,71 @@ pub struct LoginStore {
 
 impl LoginStore {
     pub fn new(service: Microsoft, directory: &Path) -> Self {
-        let path = directory.join(format!("microsoft-{}.json", service.client_id));
+        let path = directory.join(format!("microsoft-accounts-{}.json", service.client_id));
         Self { service, path }
     }
 
-    async fn read(&self) -> Result<Option<(Uuid, Mode)>> {
+    async fn index(&self) -> Result<Option<Index>> {
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || Index::read(&path)).await?
     }
 
-    async fn write(&self, id: Uuid, mode: Mode) -> Result<()> {
+    async fn read(&self) -> Result<Option<(Uuid, Mode)>> {
+        Ok(self.index().await?.map(|i| (i.profile, i.mode)))
+    }
+
+    async fn persist(&self, index: Index) -> Result<Index> {
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || Index::write(&path, id, mode)).await?
+        tokio::task::spawn_blocking(move || {
+            index.write(&path)?;
+            Ok(index)
+        })
+        .await?
+    }
+
+    /// The selected profile comes first, including during a failed sign-in.
+    pub async fn profiles(&self) -> Result<Vec<SavedProfile>> {
+        Ok(self
+            .index()
+            .await?
+            .map(|mut index| {
+                index.profiles.sort_by_key(|p| p.id != index.profile);
+                index.profiles
+            })
+            .unwrap_or_default())
+    }
+
+    /// A switch becomes eligible for automatic sign-in only after restoration succeeds.
+    pub async fn select(&self, id: Uuid) -> Result<()> {
+        let mut index = self
+            .index()
+            .await?
+            .ok_or(Error::Auth("missing credential"))?;
+        if index.mode == Mode::Deleting {
+            return Err(Error::Auth("deletion pending"));
+        }
+        if !index.profiles.iter().any(|p| p.id == id) {
+            return Err(Error::Auth("profile mismatch"));
+        }
+        if index.profile != id {
+            index.profile = id;
+            index.mode = Mode::Offline;
+            self.persist(index).await?;
+        }
+        Ok(())
+    }
+
+    async fn set_mode(&self, id: Uuid, mode: Mode) -> Result<()> {
+        let mut index = self
+            .index()
+            .await?
+            .ok_or(Error::Auth("missing credential"))?;
+        if index.profile != id || index.mode == Mode::Deleting {
+            return Err(Error::Auth("profile mismatch"));
+        }
+        index.mode = mode;
+        self.persist(index).await?;
+        Ok(())
     }
 
     pub async fn begin(&self) -> Result<DeviceLogin> {
@@ -93,10 +152,22 @@ impl LoginStore {
         device: DeviceLogin,
         cancel: &CancellationToken,
     ) -> Result<LoginOutcome> {
-        let grant = self.service.authorize(device, cancel).await?;
+        self.finish_with_notification(device, cancel, || {}).await
+    }
+
+    /// Notify the caller once Microsoft accepts the code, before Xbox and Minecraft requests.
+    /// This notification alone does not grant permission to start the game.
+    pub async fn finish_with_notification(
+        &self,
+        device: DeviceLogin,
+        cancel: &CancellationToken,
+        authorized: impl FnOnce(),
+    ) -> Result<LoginOutcome> {
+        let grant = self.service.authorize(device, cancel, authorized).await?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        tracing::info!("Minecraft profile verified, saving login");
         self.commit(grant, true).await
     }
 
@@ -115,30 +186,47 @@ impl LoginStore {
     ) -> Result<LoginOutcome> {
         let Grant { account, refresh } = grant;
         let id = account.id;
-        let saved = self.read().await?;
-        if let Some((expected, mode)) = saved {
-            if mode == Mode::Deleting {
+        let mut index = match self.index().await? {
+            Some(index) if index.mode == Mode::Deleting => {
                 return Err(Error::Auth("deletion pending"));
             }
-            if id != expected {
+            Some(index) if !initial && index.profile != id => {
                 return Err(Error::Auth("profile mismatch"));
             }
-        } else if !initial {
-            return Err(Error::Auth("missing credential"));
-        }
+            Some(index) => index,
+            None if !initial => return Err(Error::Auth("missing credential")),
+            None => Index {
+                version: 2,
+                profile: id,
+                mode: Mode::Offline,
+                profiles: Vec::new(),
+            },
+        };
         let save = async {
             if initial && refresh.is_none() {
                 return Err(Error::Auth("missing refresh token"));
             }
-            // Reserve the index before writing a new credential so a crash cannot orphan it.
-            if saved.is_none() {
-                self.write(id, Mode::Offline).await?;
+            // Reserve a new entry before writing credentials, retaining the previous selection.
+            if !index.profiles.iter().any(|p| p.id == id) {
+                index.profiles.push(SavedProfile {
+                    id,
+                    name: account.name.clone(),
+                });
+                index = self.persist(index).await?;
             }
             if let Some(secret) = refresh {
                 save_secret(id, secret).await?;
             }
-            if !matches!(saved, Some((_, Mode::Online))) {
-                self.write(id, Mode::Online).await?;
+            let profile = index
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or(Error::Auth("profile mismatch"))?;
+            if index.mode != Mode::Online || index.profile != id || profile.name != account.name {
+                profile.name.clone_from(&account.name);
+                index.profile = id;
+                index.mode = Mode::Online;
+                self.persist(index).await?;
             }
             Ok(())
         }
@@ -180,7 +268,7 @@ impl LoginStore {
             }
             if !account.is_expired() {
                 if mode != Mode::Online {
-                    self.write(id, Mode::Online).await?;
+                    self.set_mode(id, Mode::Online).await?;
                 }
                 return Ok(None);
             }
@@ -191,7 +279,7 @@ impl LoginStore {
 
     pub async fn offline(&self) -> Result<()> {
         if let Some((id, Mode::Online)) = self.read().await? {
-            self.write(id, Mode::Offline).await?;
+            self.set_mode(id, Mode::Offline).await?;
         }
         Ok(())
     }
@@ -202,12 +290,21 @@ impl LoginStore {
     }
 
     async fn forget_with(&self, delete: impl AsyncFnOnce(Uuid) -> Result<()>) -> Result<()> {
-        if let Some((id, mode)) = self.read().await? {
-            if mode != Mode::Deleting {
-                self.write(id, Mode::Deleting).await?;
+        if let Some(mut index) = self.index().await? {
+            let id = index.profile;
+            if index.mode != Mode::Deleting {
+                index.mode = Mode::Deleting;
+                index = self.persist(index).await?;
             }
             delete(id).await?;
-            tokio::fs::remove_file(&self.path).await?;
+            index.profiles.retain(|p| p.id != id);
+            if let Some(next) = index.profiles.first() {
+                index.profile = next.id;
+                index.mode = Mode::Offline;
+                self.persist(index).await?;
+            } else {
+                tokio::fs::remove_file(&self.path).await?;
+            }
         }
         Ok(())
     }
@@ -298,7 +395,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let store = LoginStore::new(Microsoft::new(Uuid::new_v4())?, dir.path());
         let id = Uuid::new_v4();
-        store.write(id, Mode::Online).await?;
+        fs::write(
+            &store.path,
+            serde_json::json!({"version":2,"profile":id,"mode":"online","profiles":[{"id":id,"name":"Alex"}]}).to_string(),
+        )?;
         let mut session = store
             .restore_with(true, None, async |saved| {
                 assert_eq!(saved, id);
@@ -373,6 +473,47 @@ mod tests {
             .forget_with(async |_| panic!("already deleted"))
             .await?;
         assert!(store.read().await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_and_forgetting_preserve_other_profiles() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let client = Uuid::new_v4();
+        let store = LoginStore::new(Microsoft::new(client)?, dir.path());
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        for (id, name) in [(first, "Alex"), (second, "Steve"), (second, "Steve2")] {
+            let mut login = grant(&store, id, Some("test"));
+            login.account.name = name.into();
+            store.commit_with(login, true, async |_, _| Ok(())).await?;
+        }
+        let reopened = LoginStore::new(Microsoft::new(client)?, dir.path());
+        let profiles = reopened.profiles().await?;
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].name, "Steve2");
+        assert!(reopened.select(Uuid::new_v4()).await.is_err());
+        assert_eq!(reopened.profiles().await?[0].id, second);
+        reopened.select(first).await?;
+        assert!(reopened.restore(true, None).await?.is_none());
+        let outcome = reopened
+            .restore_with(false, None, async |id| {
+                assert_eq!(id, first);
+                Ok(grant(&reopened, id, None))
+            })
+            .await?
+            .unwrap();
+        assert_eq!(outcome.account.id, first);
+        reopened
+            .forget_with(async |id| {
+                assert_eq!(id, first);
+                Ok(())
+            })
+            .await?;
+        let remaining = store.profiles().await?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, second);
+        assert!(store.restore(true, None).await?.is_none());
         Ok(())
     }
 
