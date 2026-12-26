@@ -47,28 +47,30 @@ enum Reply {
     Device(LoginStore, DeviceLogin),
 }
 
-fn store() -> Result<LoginStore, Error> {
+fn store(progress: Option<tokio::sync::watch::Sender<AuthStage>>) -> Result<LoginStore, Error> {
     let id = std::env::var("COSY_MICROSOFT_CLIENT_ID")
         .ok()
         .or_else(|| option_env!("COSY_MICROSOFT_CLIENT_ID").map(str::to_owned))
         .unwrap_or_default();
     let directory = dirs::config_local_dir().ok_or(Error::Auth("account directory"))?;
-    Ok(LoginStore::new(
-        Microsoft::from_client_id(&id)?,
-        &directory.join("CosyLauncher"),
-    ))
+    let mut service = Microsoft::from_client_id(&id)?;
+    if let Some(sender) = progress {
+        service = service.with_progress(sender);
+    }
+    Ok(LoginStore::new(service, &directory.join("CosyLauncher")))
 }
 
 async fn execute(
     action: Action,
     current: Option<Arc<Account>>,
     cancel: CancellationToken,
+    progress: tokio::sync::watch::Sender<AuthStage>,
 ) -> Result<Reply, Error> {
     let _guard = OPERATIONS.lock().await;
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let store = store()?;
+    let store = store(Some(progress))?;
     match action {
         Action::Offline => {
             store.offline().await?;
@@ -115,8 +117,12 @@ pub(super) struct Login {
     online: bool,
     menu: bool,
     adding: bool,
+    choice: Option<ProfileId>,
+    progress: u8,
+    progress_task: Option<Task<()>>,
     profiles: Vec<SavedProfile>,
     account: Option<Arc<Account>>,
+    avatar: Option<Arc<Image>>,
     pending: Option<CancellationToken>,
     verification: Option<Verification>,
     authorized_device: bool,
@@ -127,6 +133,10 @@ pub(super) struct Login {
 }
 
 impl Login {
+    pub(super) fn is_offline(&self) -> bool {
+        !self.online
+    }
+
     pub(super) fn ready(&self) -> bool {
         !self.online || (!self.adding && self.account.is_some() && self.pending.is_none())
     }
@@ -158,12 +168,30 @@ impl Login {
             (Error::Auth("missing credential" | "refresh revoked"), _) | (_, Action::Authorize) => {
                 Action::Authorize
             }
+            (_, Action::Select(id)) => Action::Select(id),
             _ => Action::Online,
         });
         self.error = Some(message(error));
     }
 
+    fn show_picker(&mut self) {
+        self.pick(None);
+    }
+
+    fn pick(&mut self, choice: Option<ProfileId>) {
+        self.cancel();
+        self.choice = choice;
+        self.adding = true;
+    }
+
+    fn picker_action(&self) -> Action {
+        self.choice.map_or(Action::Authorize, Action::Select)
+    }
+
     fn cancel(&mut self) {
+        self.progress_task = None;
+        self.progress = 0;
+        self.choice = None;
         self.menu = false;
         self.renewal = None;
         if let Some(token) = self.pending.take() {
@@ -248,16 +276,47 @@ impl Launcher {
         self.login.cancel();
         self.login.online = action != Action::Offline;
         self.login.adding = action == Action::Authorize;
-        if let Action::Select(id) = action
-            && self.login.account.as_ref().is_some_and(|a| a.id != id)
-        {
-            self.login.account = None;
+        if let Action::Select(id) = action {
+            self.login.choice = Some(id);
+            if self.login.account.as_ref().is_some_and(|a| a.id != id) {
+                self.login.account = None;
+            }
         }
         let cancel = CancellationToken::new();
         self.login.pending = Some(cancel.clone());
         self.login.action = Some(action);
         cx.notify();
-        let worker = tokio::spawn(execute(action, self.login.account.clone(), cancel.clone()));
+        let (progress, mut stages) = tokio::sync::watch::channel(AuthStage::DeviceCode);
+        self.login.progress_task = Some(cx.spawn(async move |this, cx| {
+            while stages.changed().await.is_ok() {
+                let stage = *stages.borrow_and_update();
+                if this
+                    .update(cx, |app, cx| {
+                        app.login.progress = match stage {
+                            AuthStage::DeviceCode => 5,
+                            AuthStage::DeviceToken => 10,
+                            AuthStage::Refresh => 15,
+                            AuthStage::XboxLive => 25,
+                            AuthStage::Xsts => 45,
+                            AuthStage::MinecraftLogin => 65,
+                            AuthStage::Store => 80,
+                            AuthStage::Profile => 90,
+                            AuthStage::License => 95,
+                        };
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        let worker = tokio::spawn(execute(
+            action,
+            self.login.account.clone(),
+            cancel.clone(),
+            progress,
+        ));
         cx.spawn(async move |this, cx| {
             let reply = worker.await.map_err(Error::from).and_then(|r| r);
             if cancel.is_cancelled() {
@@ -314,7 +373,7 @@ impl Launcher {
             }
             // Never delay an authorization error behind another account operation.
             let profiles = if result.is_ok() || action != Action::Authorize {
-                tokio::spawn(async { store()?.profiles().await })
+                tokio::spawn(async { store(None)?.profiles().await })
                     .await
                     .ok()
                     .and_then(Result::ok)
@@ -329,6 +388,7 @@ impl Launcher {
                 if let Some(profiles) = profiles {
                     login.profiles = profiles;
                 }
+                login.progress_task = None;
                 login.pending = None;
                 login.action = None;
                 login.verification = None;
@@ -339,11 +399,13 @@ impl Launcher {
                             saved = outcome.warning.is_none(),
                             "Minecraft login completed"
                         );
+                        login.choice = None;
                         login.adding = false;
+                        login.avatar = None;
                         login.account = Some(Arc::new(outcome.account));
                         login.error = outcome.warning.map(message);
                     }
-                    Ok(Reply::Cached) => {}
+                    Ok(Reply::Cached) => login.choice = None,
                     Ok(Reply::Empty) => {
                         login.account = None;
                         login.adding = true;
@@ -362,6 +424,11 @@ impl Launcher {
                     && login.ready()
                     && let Some(account) = login.account.clone()
                 {
+                    if login.avatar.is_none()
+                        && let Some(url) = &account.skin_url
+                    {
+                        Self::load_avatar(Arc::downgrade(&account), url.clone(), cx);
+                    }
                     app.schedule_renewal(&account, cx);
                     if let Some(mut request) = launch {
                         request.account = account;
@@ -387,6 +454,33 @@ impl Launcher {
         {
             self.login_action(Action::Renew, None, cx);
         }
+    }
+
+    fn load_avatar(owner: std::sync::Weak<Account>, url: String, cx: &mut Cx) {
+        let worker = tokio::spawn(async move {
+            let client = reqwest::Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(10))
+                .build()?;
+            let skin = launcher_core::image::ImageLoader::new(client)
+                .with_max_bytes(256 * 1024)
+                .load_url(&url, Default::default())
+                .await?;
+            launcher_core::image::player_face(&skin)
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(bytes)) = worker.await else { return };
+            let _ = this.update(cx, |app, cx| {
+                if let Some(account) = &app.login.account
+                    && std::ptr::eq(owner.as_ptr(), Arc::as_ptr(account))
+                {
+                    app.login.avatar = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn schedule_renewal(&mut self, account: &Account, cx: &mut Cx) {
@@ -471,10 +565,63 @@ impl Launcher {
         )
     }
 
+    fn account_menu(&self, cx: &Cx) -> Stateful<Div> {
+        let login = &self.login;
+        let option = |id: usize, label: String, active: bool| {
+            row()
+                .id(("profile", id))
+                .flex_none()
+                .px_2()
+                .h(px(25.))
+                .cursor_pointer()
+                .when(active, |s| s.bg(rgb(0xcfe6fc)))
+                .hover(|s| s.bg(rgb(PALE)))
+                .child(div().truncate().child(label))
+        };
+        let menu = column()
+            .id("account-options")
+            .max_h(px(126.))
+            .overflow_y_scroll()
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(BLUE))
+            .rounded_sm()
+            .occlude()
+            .shadow_sm()
+            .child(
+                option(0, self.i18n.text(M::AddAccount), login.choice.is_none()).on_click(
+                    cx.listener(|app, _, _, cx| {
+                        app.login.show_picker();
+                        cx.notify();
+                    }),
+                ),
+            )
+            .children(login.profiles.iter().enumerate().map(|(i, profile)| {
+                let id = profile.id;
+                option(i + 1, profile.name.clone(), login.choice == Some(id)).on_click(cx.listener(
+                    move |app, _, _, cx| {
+                        app.login.pick(Some(id));
+                        cx.notify();
+                    },
+                ))
+            }));
+        menu.on_mouse_down_out(cx.listener(|app, _, _, cx| {
+            app.login.menu = false;
+            cx.notify();
+        }))
+    }
+
     fn account_picker(&self, cx: &Cx) -> Div {
         let login = &self.login;
-        let current = login.account.as_ref().filter(|_| !login.adding);
-        let label = current.map_or_else(|| self.i18n.text(M::AddAccount), |a| a.name.clone());
+        let label = login
+            .profiles
+            .iter()
+            .find(|profile| Some(profile.id) == login.choice)
+            .map_or_else(
+                || self.i18n.text(M::AddAccount),
+                |profile| profile.name.clone(),
+            );
+        let busy = login.pending.is_some();
         let open = login.menu;
         let toggle = row()
             .h(px(29.))
@@ -488,88 +635,56 @@ impl Launcher {
             .child(
                 icon(if login.menu { UP } else { DOWN })
                     .size(px(13.))
-                    .text_color(rgb(BLUE)),
+                    .text_color(rgb(if busy {
+                        0xcccccc
+                    } else if open {
+                        BLUE
+                    } else {
+                        0x74adf1
+                    })),
             )
             .id("account-picker")
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(PALE)))
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.login.menu = !open;
-                cx.notify();
-            }));
+            .when(busy, |s| {
+                s.bg(rgb(0xebebeb))
+                    .border_color(rgb(0xcccccc))
+                    .text_color(rgb(0x56616b))
+            })
+            .when(!busy, |s| {
+                s.cursor_pointer()
+                    .hover(|s| s.bg(rgb(PALE)))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.login.menu = !open;
+                        cx.notify();
+                    }))
+            });
         let mut field = div().relative().flex_1().min_w_0().child(toggle);
         if login.menu {
-            let option = |id: usize, label: String, active: bool| {
-                row()
-                    .id(("profile", id))
-                    .flex_none()
-                    .px_2()
-                    .h(px(25.))
-                    .cursor_pointer()
-                    .when(active, |s| s.bg(rgb(0xcfe6fc)))
-                    .hover(|s| s.bg(rgb(PALE)))
-                    .child(div().truncate().child(label))
-            };
-            let menu = column()
-                .id("account-options")
-                .max_h(px(126.))
-                .overflow_y_scroll()
-                .bg(rgb(WHITE))
-                .border_1()
-                .border_color(rgb(BLUE))
-                .rounded_sm()
-                .occlude()
-                .shadow_sm()
-                .child(
-                    option(0, self.i18n.text(M::AddAccount), current.is_none()).on_click(
-                        cx.listener(|app, _, _, cx| {
-                            app.login.cancel();
-                            app.login.adding = true;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .children(login.profiles.iter().enumerate().map(|(i, profile)| {
-                    let id = profile.id;
-                    option(
-                        i + 1,
-                        profile.name.clone(),
-                        current.is_some_and(|a| a.id == id),
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.login_action(Action::Select(id), None, cx)
-                    }))
-                }));
-            let menu = menu.on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                app.login.menu = false;
-                cx.notify();
-            }));
+            let menu = self.account_menu(cx);
             field = field.child(deferred(
                 div().absolute().top(px(28.)).left_0().right_0().child(menu),
             ));
         }
-        let action = if current.is_some() {
-            Action::Forget
-        } else {
-            Action::Authorize
-        };
-        let title = if current.is_some() {
-            M::Forget
-        } else {
-            M::SignIn
-        };
         row().w_full().gap(px(10.)).child(field).child(
-            button(self.i18n.text(title))
-                .id("account-action")
-                .w_auto()
-                .min_w(px(60.))
-                .px_2()
-                .h(px(29.))
-                .border_color(rgb(BLUE))
-                .text_color(rgb(BLUE))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(PALE)))
-                .on_click(cx.listener(move |app, _, _, cx| app.login_action(action, None, cx))),
+            button(if busy {
+                format!("{}%", login.progress)
+            } else {
+                self.i18n.text(M::SignIn)
+            })
+            .id("account-action")
+            .w(px(60.))
+            .flex_none()
+            .h(px(29.))
+            .border_color(rgb(0xaaaaaa))
+            .text_color(rgb(0xaaaaaa))
+            .when(!busy, |s| {
+                s.border_color(rgb(BLUE))
+                    .text_color(rgb(BLUE))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(PALE)))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.login_action(app.login.picker_action(), None, cx)
+                    }))
+            }),
         )
     }
 
@@ -578,7 +693,7 @@ impl Launcher {
             div()
                 .id(label.key())
                 .cursor_pointer()
-                .text_color(rgb(0x909ca8))
+                .text_color(rgb(0xbcc3cb))
                 .hover(|s| s.text_color(rgb(BLUE)))
                 .child(format!("»  {}", self.i18n.text(label)))
                 .on_click(move |_, _, cx| cx.open_url(url))
@@ -591,6 +706,98 @@ impl Launcher {
                 "https://www.minecraft.net/store/minecraft-java-bedrock-edition-pc",
             ))
             .child(link(M::GameSite, "https://www.minecraft.net/"))
+    }
+
+    fn profile_card(&self, account: &Account, cx: &Cx) -> Div {
+        let avatar = center().size(px(56.)).shadow_md();
+        let avatar = if let Some(image) = &self.login.avatar {
+            avatar.child(img(Arc::clone(image)).size_full())
+        } else {
+            let eye = || div().w(px(6.)).h(px(12.)).bg(rgb(0xffc562));
+            avatar.bg(rgb(0x797682)).child(
+                center()
+                    .size(px(42.))
+                    .border_4()
+                    .border_color(rgb(0x565260))
+                    .bg(rgb(0x29273e))
+                    .gap(px(12.))
+                    .child(eye())
+                    .child(eye()),
+            )
+        };
+        let tool = |id: &'static str, path: &str| {
+            center()
+                .id(id)
+                .group(id)
+                .size(px(30.))
+                .cursor_pointer()
+                .child(
+                    icon(path)
+                        .size(px(18.))
+                        .text_color(rgb(0x86bff9))
+                        .group_hover(id, |s| s.text_color(rgb(0x2389ef))),
+                )
+        };
+        let tools = center()
+            .w(px(110.))
+            .h(px(30.))
+            .gap(px(3.))
+            .rounded_md()
+            .bg(rgb(0xedf6ff))
+            .invisible()
+            .group_hover("profile", |s| s.visible())
+            .child(
+                tool("skin", "M8 3Q12 7 16 3L23 9L19 13L17 11V21H7V11L5 13L1 9Z").on_click(
+                    |_, _, cx| cx.open_url("https://www.minecraft.net/msaprofile/mygames/editskin"),
+                ),
+            )
+            .child(
+                tool(
+                    "rename",
+                    "M3 21L4 14L16 2L22 8L10 20Z M4 14L10 20M12 6L18 12",
+                )
+                .on_click(|_, _, cx| {
+                    cx.open_url("https://www.minecraft.net/msaprofile/mygames/editprofile")
+                }),
+            )
+            .child(
+                tool(
+                    "switch-account",
+                    "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M6 10H17L13 6M18 14H7L11 18",
+                )
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.login.show_picker();
+                    cx.notify();
+                })),
+            );
+        let slot = center()
+            .w(px(190.))
+            .h(px(30.))
+            .when(!self.session.busy(), |s| s.child(tools));
+        column()
+            .group("profile")
+            .items_center()
+            .pt(px(32.))
+            .child(avatar)
+            .child(
+                div()
+                    .mt(px(20.))
+                    .mb(px(16.))
+                    .text_size(px(17.))
+                    .line_height(px(23.))
+                    .text_color(rgb(0x354251))
+                    .child(account.name.clone()),
+            )
+            .child(slot)
+            .when_some(self.login.error, |s, error| {
+                s.child(
+                    small(
+                        self.i18n
+                            .with(M::TemporaryLogin, &[("error", &self.i18n.text(error))]),
+                    )
+                    .mt_2(),
+                )
+            })
     }
 
     pub(super) fn account_panel(&self, cx: &Cx) -> Div {
@@ -623,7 +830,13 @@ impl Launcher {
             ));
         let body = column().flex_1().items_center().justify_center().gap_3();
         let body = if login.online
-            && login.pending.is_none()
+            && login.ready()
+            && let Some(account) = &login.account
+        {
+            body.child(self.profile_card(account, cx))
+        } else if login.online
+            && (login.pending.is_none()
+                || matches!(login.action, Some(Action::Select(_) | Action::Authorize)))
             && login.retry.is_none()
             && !self.session.busy()
         {
@@ -634,47 +847,21 @@ impl Launcher {
                         .text_color(rgb(0x5294d5)),
                 )
                 .child(self.account_picker(cx))
-                .when(!login.ready(), |s| s.mt_2().child(self.account_links()))
-                .when_some(login.error, |s, error| {
-                    s.child(small(
-                        self.i18n
-                            .with(M::TemporaryLogin, &[("error", &self.i18n.text(error))]),
-                    ))
-                })
+                .mt_2()
+                .child(self.account_links())
         } else if login.ready() {
-            let name = if login.online {
-                login
-                    .account
-                    .as_ref()
-                    .map(|a| a.name.as_str())
-                    .unwrap_or_default()
-            } else {
-                &self.demo.account
-            };
-            body.child(
-                center().size(px(70.)).rounded_lg().bg(rgb(PALE)).child(
-                    icon("M4 4H20V20H4Z M8 10V12 M16 10V12 M10 16H14")
-                        .size(px(48.))
-                        .text_color(rgb(BLUE)),
-                ),
-            )
-            .child(heading(name.to_owned()).text_size(px(17.)))
-            .when(login.retry == Some(Action::Offline), |s| {
-                s.child(
-                    button(self.i18n.text(M::Retry))
-                        .id("retry-offline")
-                        .cursor_pointer()
-                        .on_click(cx.listener(|app, _, _, cx| app.choose_account(false, cx))),
-                )
-            })
-            .when_some(login.error, |s, error| {
-                s.child(small(if login.online {
-                    self.i18n
-                        .with(M::TemporaryLogin, &[("error", &self.i18n.text(error))])
-                } else {
-                    self.i18n.text(error)
-                }))
-            })
+            body.child(self.offline_panel(cx))
+                .when(login.retry == Some(Action::Offline), |s| {
+                    s.child(
+                        button(self.i18n.text(M::Retry))
+                            .id("retry-offline")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|app, _, _, cx| app.choose_account(false, cx))),
+                    )
+                })
+                .when_some(login.error, |s, error| {
+                    s.child(small(self.i18n.text(error)))
+                })
         } else if let Some(error) = login.error {
             let retry = login.retry.unwrap_or(Action::Online);
             body.when(retry != Action::Forget && !login.profiles.is_empty(), |s| {
@@ -692,12 +879,6 @@ impl Launcher {
                 .on_click(cx.listener(move |app, _, _, cx| app.login_action(retry, None, cx))),
             )
         } else {
-            if login.verification.is_some() {
-                return column().flex_1().child(tabs).child(
-                    body.child(self.account_picker(cx))
-                        .child(self.account_links()),
-                );
-            }
             let body = body.child(small(match login.action {
                 Some(Action::Authorize) if login.authorized_device => self.i18n.text(M::Restoring),
                 Some(Action::Startup | Action::Online | Action::Select(_)) => {
@@ -748,95 +929,4 @@ impl Launcher {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Account, Action, Arc, CancellationToken, Error, Login};
-
-    #[test]
-    fn minecraft_denials_identify_the_failed_request_and_allow_retry() {
-        use super::AuthStage;
-        let mut login = Login {
-            online: true,
-            ..Default::default()
-        };
-        for (stage, label) in [
-            (AuthStage::MinecraftLogin, super::M::DeniedLogin),
-            (AuthStage::Store, super::M::DeniedStore),
-            (AuthStage::Profile, super::M::DeniedProfile),
-            (AuthStage::License, super::M::DeniedLicense),
-        ] {
-            login.failed(Action::Online, Error::AuthForbidden(stage));
-            assert_eq!(login.error, Some(label));
-            assert!(matches!(login.retry, Some(Action::Online)));
-            assert!(!login.ready());
-        }
-    }
-
-    #[test]
-    fn microsoft_success_closes_dialog_before_minecraft_is_ready() {
-        let mut login = Login {
-            online: true,
-            adding: true,
-            action: Some(Action::Authorize),
-            pending: Some(CancellationToken::new()),
-            verification: Some(super::Verification {
-                code: "test".into(),
-                uri: String::new(),
-            }),
-            ..Default::default()
-        };
-        login.authorized();
-        assert!(login.verification.is_none());
-        assert!(login.authorized_device);
-        assert!(!login.ready());
-        assert!(login.selected("Steve").is_none());
-        login.cancel();
-        assert!(!login.authorized_device);
-        assert!(login.pending.is_none());
-    }
-
-    #[test]
-    fn pending_login_never_uses_offline_identity() {
-        let token = CancellationToken::new();
-        let mut login = Login {
-            online: true,
-            pending: Some(token.clone()),
-            ..Default::default()
-        };
-        assert!(login.selected("Steve").is_none());
-        login.cancel();
-        assert!(token.is_cancelled());
-        assert!(!login.ready());
-    }
-
-    #[test]
-    fn renewal_blocks_launch_and_only_revocation_requires_a_browser() {
-        let mut login = Login {
-            online: true,
-            pending: Some(CancellationToken::new()),
-            account: Some(Arc::new(Account::offline("Alex").unwrap())),
-            ..Default::default()
-        };
-        assert!(!login.ready());
-        assert!(login.selected("Steve").is_none());
-        login.cancel();
-        login.failed(Action::Renew, Error::Credential);
-        assert!(matches!(login.retry, Some(Action::Online)));
-        assert!(!login.ready());
-        login.failed(Action::Startup, Error::Auth("deletion pending"));
-        assert!(matches!(login.retry, Some(Action::Forget)));
-    }
-
-    #[test]
-    fn switching_modes_preserves_the_selected_session() {
-        let mut login = Login {
-            account: Some(Arc::new(Account::offline("Alex").unwrap())),
-            ..Default::default()
-        };
-        assert_eq!(login.selected("Steve").unwrap().name, "Steve");
-        login.online = true;
-        assert_eq!(login.selected("Steve").unwrap().name, "Alex");
-        login.failed(Action::Renew, Error::Auth("refresh revoked"));
-        assert!(matches!(login.retry, Some(Action::Authorize)));
-        assert!(login.selected("Steve").is_none());
-    }
-}
+mod tests;

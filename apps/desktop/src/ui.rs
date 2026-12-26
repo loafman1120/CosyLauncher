@@ -3,11 +3,12 @@ mod downloads;
 mod input;
 mod launch;
 mod login;
+mod offline;
 mod preferences;
 mod session;
 mod vanilla;
 use crate::i18n::{I18n, MessageId};
-use crate::{catalog::Catalog, demo::Demo, discovery, widgets::*};
+use crate::{catalog::Catalog, discovery, widgets::*};
 use gpui::{prelude::*, *};
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Page {
@@ -33,7 +34,7 @@ impl Page {
 
 pub(crate) struct Launcher {
     login: login::Login,
-    demo: Demo,
+    offline: offline::Offline,
     catalog: Catalog,
     vanilla: vanilla::Vanilla,
     session: session::Session,
@@ -45,10 +46,10 @@ pub(crate) struct Launcher {
 }
 
 impl Launcher {
-    fn new(demo: Demo, i18n: I18n) -> Self {
+    fn new(i18n: I18n) -> Self {
         Self {
             login: login::Login::default(),
-            demo,
+            offline: Default::default(),
             catalog: Catalog::new(discovery::default_directory()),
             vanilla: vanilla::Vanilla::default(),
             session: session::Session::Idle,
@@ -69,8 +70,9 @@ impl Launcher {
         }
     }
 
-    pub fn start(demo: Demo, i18n: I18n, cx: &mut Cx) -> Self {
-        let mut app = Self::new(demo, i18n);
+    pub fn start(i18n: I18n, cx: &mut Cx) -> Self {
+        let mut app = Self::new(i18n);
+        app.init_offline(cx);
         app.restore_login(cx);
         app.init_preferences(cx);
         app.community.inputs = Some([
@@ -105,6 +107,7 @@ fn link(view: Div, id: impl Into<ElementId>, page: Page, cx: &Cx) -> Stateful<Di
         .on_click(cx.listener(move |app, _, _, cx| {
             app.page = page;
             if page == Page::Vanilla {
+                app.vanilla.selected = None;
                 app.load_versions(cx);
             }
             app.community.leave_detail();
@@ -143,7 +146,14 @@ impl Launcher {
                     row()
                         .rounded_md()
                         .p_1()
-                        .child(icon("M20 12H4M11 5 4 12 11 19").text_color(rgb(WHITE)))
+                        .items_center()
+                        .gap_3()
+                        .text_size(px(19.))
+                        .child(
+                            icon("M20 12H4M11 5 4 12 11 19")
+                                .size(px(22.))
+                                .text_color(rgb(WHITE)),
+                        )
                         .child(title),
                     "back",
                     parent,
@@ -252,11 +262,11 @@ impl Render for Launcher {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Demo, I18n, Launcher, Page, discovery};
+    use super::{I18n, Launcher, Page, discovery};
 
     #[test]
     fn version_selection_returns_home_and_ignores_invalid_indices() {
-        let mut launcher = Launcher::new(Demo::load().unwrap(), I18n::new().unwrap());
+        let mut launcher = Launcher::new(I18n::new().unwrap());
         launcher.page = Page::Versions;
         let versions = (0..2)
             .map(|i| launcher_core::InstanceSummary {
@@ -276,7 +286,10 @@ mod tests {
         launcher.select(count);
         assert_eq!(launcher.page, Page::Versions);
         launcher.select(count - 1);
-        assert!(launcher.catalog.is_selected(count - 1));
+        assert_eq!(
+            launcher.catalog.current().map(|item| item.name.as_str()),
+            Some("1")
+        );
         assert_eq!(launcher.page, Page::Home);
     }
 

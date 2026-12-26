@@ -8,9 +8,35 @@ const CATEGORIES: [(Kind, M, &str); 5] = [
     (Kind::Mod, M::KindMod, MOD),
     (Kind::Pack, M::KindPack, CUBE),
     (Kind::Data, M::KindData, GRID),
-    (Kind::Resource, M::KindResource, GRID),
-    (Kind::Shader, M::KindShader, GEAR),
+    (
+        Kind::Resource,
+        M::KindResource,
+        "M3 3H21V21H3Z M3 17 9 11 13 15 17 11 21 15 M10 8A1 1 0 1 1 8 8A1 1 0 1 1 10 8",
+    ),
+    (
+        Kind::Shader,
+        M::KindShader,
+        "M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12 M12 1V4 M12 20V23 M1 12H4 M20 12H23 M4 4 6 6 M18 18 20 20 M4 20 6 18 M18 6 20 4",
+    ),
 ];
+
+fn download_option(label: String, path: &str, active: bool) -> Div {
+    let color = if active { BLUE } else { 0x34404c };
+    row()
+        .h(px(36.))
+        .flex_none()
+        .text_color(rgb(color))
+        .child(
+            div()
+                .w(px(4.))
+                .mr_1()
+                .h(px(24.))
+                .rounded_full()
+                .when(active, |s| s.bg(rgb(BLUE))),
+        )
+        .child(icon(path).size(px(20.)).flex_none().text_color(rgb(color)))
+        .child(label)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
@@ -372,15 +398,22 @@ impl Launcher {
         let vanilla = self.page == Page::Vanilla;
         let b = &self.community;
         let side = sidebar(135.)
+            .py_3()
             .child(link(
-                option(self.i18n.text(M::Vanilla), CUBE, vanilla),
+                download_option(self.i18n.text(M::Vanilla), CUBE, vanilla),
                 "vanilla",
                 Page::Vanilla,
                 cx,
             ))
-            .child(small(self.i18n.text(M::Community)).mt_4().mx_3())
+            .child(
+                small(self.i18n.text(M::Community))
+                    .mt_4()
+                    .mx_3()
+                    .mb_1()
+                    .text_color(rgb(0x868e99)),
+            )
             .children(CATEGORIES.into_iter().map(|(kind, label, path)| {
-                option(self.i18n.text(label), path, !vanilla && b.kind == kind)
+                download_option(self.i18n.text(label), path, !vanilla && b.kind == kind)
                     .id(label.key())
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(PALE)))
@@ -599,28 +632,4 @@ impl Launcher {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{M, downloads, updated};
-    use crate::i18n::{AppLocale, I18n};
-
-    #[test]
-    fn compact_counts_follow_locale_thresholds() {
-        let en = I18n::from_locale(AppLocale::En).unwrap();
-        let zh = I18n::from_locale(AppLocale::ZhHans).unwrap();
-        assert_eq!(downloads(&en, 999), "999");
-        assert_eq!(downloads(&en, 1000), "1.00K");
-        assert_eq!(downloads(&en, 180_000_000), "180.00M");
-        assert_eq!(downloads(&en, 1_000_000_000), "1.00B");
-        assert_eq!(downloads(&zh, 9999), "9999");
-        assert!(downloads(&zh, 10_000).starts_with("1.00 "));
-        assert!(downloads(&zh, 180_000_000).starts_with("1.80 "));
-    }
-
-    #[test]
-    fn relative_time_handles_invalid_dates_and_plural_forms() {
-        let en = I18n::from_locale(AppLocale::En).unwrap();
-        assert_eq!(updated(&en, "invalid"), None);
-        assert_eq!(en.text_count(M::HoursAgo, 1), "1 hour ago");
-        assert_eq!(en.text_count(M::DaysAgo, 2), "2 days ago");
-    }
-}
+mod tests;

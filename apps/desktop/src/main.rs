@@ -1,13 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod artwork;
 mod catalog;
-mod demo;
 mod discovery;
 mod game;
 mod i18n;
 mod ui;
 mod widgets;
-use demo::Demo;
 use gpui::{App, Bounds, QuitMode, WindowBounds, WindowOptions, prelude::*, px, size};
 use ui::Launcher;
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -25,7 +23,6 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .try_init()?;
     let runtime = tokio::runtime::Runtime::new()?;
     let _guard = runtime.enter();
-    let demo = Demo::load()?;
     gpui_platform::application()
         .with_http_client(artwork::ArtworkClient::new(runtime.handle().clone())?)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -51,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             cx.open_window(options, move |window, cx| {
                 let title = i18n.text(i18n::MessageId::AppTitle);
                 window.set_window_title(&title);
-                cx.new(|cx| Launcher::start(demo, i18n, cx))
+                cx.new(|cx| Launcher::start(i18n, cx))
             })
             .detach_and_log_err(cx);
             cx.activate(true);

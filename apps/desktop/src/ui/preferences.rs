@@ -73,6 +73,7 @@ impl Launcher {
                     AppLocale::En => AppLocale::ZhHans,
                 };
                 app.i18n.set_locale(next);
+                app.offline.update_hint(app.i18n.text(M::OfflineName), cx);
                 if let Some([_, version]) = &app.community.inputs {
                     version.update(cx, |field, cx| {
                         field.hint = app.i18n.text(M::VersionHint);

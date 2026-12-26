@@ -7,113 +7,113 @@ use launcher_core::{
     install::{Installer, Release},
     manifest::Platform,
 };
-use std::time::Duration;
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
+
+static GRASS: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../../assets/grass.png").to_vec(),
+    ))
+});
 
 use crate::i18n::MessageId as M;
-enum Notice {
-    Plain(M),
-    ListError(M),
-    Installed(String, M),
-    Failed(String, M),
-}
-impl Notice {
-    fn text(&self, i18n: &crate::i18n::I18n) -> String {
-        match self {
-            Self::Plain(id) => i18n.text(*id),
-            Self::ListError(error) => {
-                i18n.with(M::VersionsFailed, &[("error", &i18n.text(*error))])
+mod catalog;
+#[cfg(test)]
+pub(crate) use catalog::release_group;
+pub(crate) use catalog::{ReleaseGroup, group_indices, release_date};
+mod state;
+pub(crate) use state::{Installation, Notice, Vanilla};
+
+impl Launcher {
+    fn install_fabric(&mut self, cx: &mut Cx) {
+        if self.session.busy() || self.vanilla.installing() || self.community.downloading() {
+            return;
+        }
+        let (Some(index), Some(loader_version), Some(root), Some(network)) = (
+            self.vanilla.selected,
+            self.vanilla.fabric_versions.first(),
+            self.catalog.directory(),
+            self.vanilla.network.as_ref(),
+        ) else {
+            return;
+        };
+        let Some(release) = self.vanilla.versions.get(index) else {
+            return;
+        };
+        let id = format!("{}-Fabric-{}", release.id, loader_version);
+        if self.catalog.items().iter().any(|item| item.name == id) {
+            return;
+        }
+        let release = release.clone();
+        let loader_version = loader_version.clone();
+        let root = root.to_owned();
+        let (network, progress) = network.tracked();
+        let cancel = CancellationToken::new();
+        self.vanilla.active = Some(Installation {
+            id: id.clone(),
+            token: cancel.clone(),
+            stats: DownloadStats::default(),
+        });
+        cx.notify();
+        let task = tokio::spawn(async move {
+            let installer = Installer {
+                root: &root,
+                network: &network,
+                cancel: &cancel,
+            };
+            if !root.join("versions").join(&release.id).try_exists()? {
+                installer.vanilla(&release, &Platform::current()).await?;
             }
-            Self::Installed(id, message) => i18n.with(*message, &[("id", id)]),
-            Self::Failed(id, error) => i18n.with(
-                M::InstallError,
-                &[("id", id), ("error", &i18n.text(*error))],
-            ),
-        }
-    }
-}
-
-pub(super) struct Vanilla {
-    pub(super) versions: Vec<Release>,
-    network: Option<Downloader>,
-    loading: bool,
-    active: Option<Installation>,
-    message: Option<Notice>,
-    expanded: [bool; 5],
-}
-
-impl Default for Vanilla {
-    fn default() -> Self {
-        Self {
-            versions: Vec::new(),
-            network: None,
-            loading: false,
-            active: None,
-            message: None,
-            expanded: [true, false, false, false, false],
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReleaseGroup {
-    Latest,
-    Release,
-    Snapshot,
-    Old,
-    AprilFools,
-}
-
-impl ReleaseGroup {
-    const ALL: [Self; 5] = [
-        Self::Latest,
-        Self::Release,
-        Self::Snapshot,
-        Self::Old,
-        Self::AprilFools,
-    ];
-    fn label(self) -> M {
-        match self {
-            Self::Latest => M::LatestVersion,
-            Self::Release => M::ReleaseGroup,
-            Self::Snapshot => M::SnapshotGroup,
-            Self::Old => M::OldGroup,
-            Self::AprilFools => M::AprilFoolsGroup,
-        }
-    }
-}
-
-fn is_april_fools(id: &str) -> bool {
-    id == "1.RV-Pre1" || id == "15w14a" || id.contains("potato") || id.contains("craftmine")
-}
-
-fn release_group(release: &Release, is_latest: bool) -> ReleaseGroup {
-    if is_latest {
-        return ReleaseGroup::Latest;
-    }
-    match release.kind.as_str() {
-        "release" => ReleaseGroup::Release,
-        "snapshot" if is_april_fools(&release.id) => ReleaseGroup::AprilFools,
-        "snapshot" => ReleaseGroup::Snapshot,
-        "old_beta" | "old_alpha" => ReleaseGroup::Old,
-        _ => ReleaseGroup::Old,
-    }
-}
-
-struct Installation {
-    id: String,
-    token: CancellationToken,
-    stats: DownloadStats,
-}
-
-impl Drop for Installation {
-    fn drop(&mut self) {
-        self.token.cancel();
-    }
-}
-
-impl Vanilla {
-    pub(super) fn installing(&self) -> bool {
-        self.active.is_some()
+            installer
+                .loader(
+                    &id,
+                    &release.id,
+                    launcher_core::install::Loader::Fabric,
+                    &loader_version,
+                    &Platform::current(),
+                )
+                .await?;
+            let report = tokio::task::spawn_blocking(move || discovery::scan(&root)).await??;
+            Ok::<_, Error>(report)
+        });
+        cx.spawn(async move |this, cx| {
+            while !task.is_finished() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let stats = *progress.borrow();
+                if this
+                    .update(cx, |app, cx| {
+                        if let Some(active) = &mut app.vanilla.active {
+                            active.stats = stats;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let result = task.await.map_err(Error::from).and_then(|result| result);
+            let _ = this.update(cx, |app, cx| {
+                let Some(mut active) = app.vanilla.active.take() else {
+                    return;
+                };
+                let id = std::mem::take(&mut active.id);
+                app.vanilla.message = match result {
+                    Ok(report) => {
+                        app.catalog.finish(&app.i18n, Ok(report));
+                        Some(Notice::Installed(id, M::InstallSuccess))
+                    }
+                    Err(error) => Some(Notice::Failed(id, describe(&error))),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -258,7 +258,123 @@ impl Launcher {
         .detach();
     }
 
-    pub(super) fn vanilla_page(&self, cx: &Cx) -> Div {
+    fn vanilla_download_page(&self, cx: &Cx) -> Stateful<Div> {
+        let page = &self.vanilla;
+        let selected = page.selected.unwrap_or(0);
+        let version = page
+            .versions
+            .get(selected)
+            .map(|release| release.id.clone())
+            .unwrap_or_else(|| self.i18n.text(M::FetchingVersions));
+        let top = card()
+            .h(px(64.))
+            .p_3()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .id("back-download")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.vanilla.selected = None;
+                        cx.notify();
+                    }))
+                    .child(
+                        icon("M20 12H4M11 5 4 12 11 19")
+                            .size(px(22.))
+                            .text_color(rgb(0x9aa1aa)),
+                    ),
+            )
+            .child(img(Arc::clone(&GRASS)).size(px(32.)).flex_none())
+            .child(
+                div()
+                    .h(px(30.))
+                    .flex_1()
+                    .min_w_0()
+                    .px_3()
+                    .border_1()
+                    .border_color(rgb(0x78aff0))
+                    .rounded(px(4.))
+                    .child(version),
+            );
+        let loader_card = |name: String, status: String, arrow: bool| {
+            card()
+                .h(px(40.))
+                .p_0()
+                .px_4()
+                .flex_row()
+                .items_center()
+                .gap_4()
+                .child(div().w(px(116.)).child(name))
+                .child(small(status).text_size(px(16.)).flex_1())
+                .when(arrow, |s| {
+                    s.child(
+                        icon("M9 5 16 12 9 19")
+                            .size(px(19.))
+                            .text_color(rgb(0x34404c)),
+                    )
+                })
+        };
+        let fabric_status = if page.fabric_loading {
+            self.i18n.text(M::Loading)
+        } else if let Some(version) = page.fabric_versions.first() {
+            format!("{} · {}", self.i18n.text(M::CanAdd), version)
+        } else {
+            self.i18n.text(M::CanAdd)
+        };
+        let fabric = loader_card(self.i18n.text(M::Fabric), fabric_status, true)
+            .id("fabric-loader-row")
+            .cursor_pointer()
+            .on_click(cx.listener(|app, _, _, cx| app.vanilla.load_fabric(cx)));
+        let list = column()
+            .gap(px(12.))
+            .child(loader_card(
+                self.i18n.text(M::Forge),
+                self.i18n.text(M::Loading),
+                false,
+            ))
+            .child(loader_card(
+                self.i18n.text(M::Neoforge),
+                self.i18n.text(M::CanAdd),
+                true,
+            ))
+            .child(fabric)
+            .child(loader_card(
+                "OptiFine".to_owned(),
+                self.i18n.text(M::NotAvailable),
+                false,
+            ));
+        let button = button(self.i18n.text(M::StartDownload))
+            .id("start-vanilla-download")
+            .w(px(136.))
+            .h(px(42.))
+            .rounded_full()
+            .bg(rgb(BLUE))
+            .border_color(rgb(BLUE))
+            .text_color(rgb(WHITE))
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.86))
+            .when(page.versions.is_empty() || page.active.is_some(), |s| {
+                s.opacity(0.55).cursor_default()
+            })
+            .when(!page.versions.is_empty() && page.active.is_none(), |s| {
+                s.on_click(cx.listener(move |app, _, _, cx| {
+                    if app.vanilla.fabric_selected && !app.vanilla.fabric_versions.is_empty() {
+                        app.install_fabric(cx);
+                    } else {
+                        app.install_vanilla(selected, cx);
+                    }
+                }))
+            });
+        content("vanilla-download")
+            .child(top)
+            .child(list)
+            .child(div().flex_1())
+            .child(center().child(button))
+    }
+
+    fn vanilla_version_catalog_page(&self, cx: &Cx) -> Stateful<Div> {
         let page = &self.vanilla;
         let mut status = column()
             .flex_1()
@@ -355,72 +471,67 @@ impl Launcher {
                 );
             }
         }
-        let body = column().flex_1().min_w_0().p_6().gap_4().child(top);
+        let body = content("vanilla-versions").text_color(rgb(0x34404c)).when(
+            page.versions.is_empty() || page.active.is_some() || page.message.is_some(),
+            |s| s.child(top),
+        );
         if page.versions.is_empty() {
             return body;
         }
-        let groups = ReleaseGroup::ALL.map(|group| {
-            page.versions
-                .iter()
-                .enumerate()
-                .filter_map(|(index, release)| {
-                    (release_group(release, index == 0) == group).then_some(index)
-                })
-                .collect::<Vec<_>>()
-        });
-        let list = column()
-            .gap_3()
-            .children(
-                groups
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(group_index, indices)| {
-                        if indices.is_empty() {
-                            return None;
-                        }
-                        let group = ReleaseGroup::ALL[group_index];
-                        let expanded = page.expanded[group_index];
-                        let header = row()
-                            .id(("release-group", group_index))
-                            .h(px(48.))
-                            .px_4()
-                            .rounded_md()
-                            .bg(rgb(WHITE))
-                            .shadow_sm()
-                            .cursor_pointer()
-                            .justify_between()
-                            .child(heading(self.i18n.text(group.label())).text_size(px(16.)))
-                            .child(icon(if expanded { UP } else { DOWN }).text_color(rgb(0x344250)))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.vanilla.expanded[group_index] =
-                                    !app.vanilla.expanded[group_index];
-                                cx.notify();
-                            }));
-                        let card = column().flex_none().child(header);
-                        Some(if expanded {
-                            card.child(
-                                column()
-                                    .mt_1()
-                                    .p_2()
-                                    .gap_1()
-                                    .bg(rgb(WHITE))
-                                    .rounded_lg()
-                                    .shadow_md()
-                                    .children(
+        let groups = ReleaseGroup::ALL.map(|group| group_indices(&page.versions, group));
+        let list =
+            column()
+                .flex_none()
+                .gap(px(14.))
+                .children(
+                    groups
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(group_index, indices)| {
+                            if indices.is_empty() {
+                                return None;
+                            }
+                            let group = ReleaseGroup::ALL[group_index];
+                            let expanded = page.expanded[group_index];
+                            let header = row()
+                                .id(("release-group", group_index))
+                                .h(px(20.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .justify_between()
+                                .child(heading(self.i18n.text(group.label())).text_size(px(14.)))
+                                .child(
+                                    icon(if expanded { UP } else { DOWN })
+                                        .size(px(16.))
+                                        .text_color(rgb(0x34404c)),
+                                )
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.vanilla.expanded[group_index] =
+                                        !app.vanilla.expanded[group_index];
+                                    cx.notify();
+                                }));
+                            let card = card()
+                                .id(("version-card", group_index))
+                                .p(px(14.))
+                                .gap_0()
+                                .child(header);
+                            Some(if expanded {
+                                card.child(
+                                    column().pt(px(10.)).gap_0().children(
                                         indices
                                             .into_iter()
-                                            .map(|index| self.release_row(index, cx)),
+                                            .map(|index| self.release_row(index, group, cx)),
                                     ),
-                            )
-                        } else {
-                            card
-                        })
-                    }),
-            );
+                                )
+                            } else {
+                                card
+                            })
+                        }),
+                );
         body.child(list)
     }
 
-    fn release_row(&self, index: usize, cx: &Cx) -> Div {
+    fn release_row(&self, index: usize, group: ReleaseGroup, cx: &Cx) -> Stateful<Div> {
         let release = &self.vanilla.versions[index];
         let kind = match release.kind.as_str() {
             "release" => self.i18n.text(M::Release),
@@ -434,101 +545,71 @@ impl Launcher {
             && !self.session.busy()
             && !self.vanilla.installing()
             && !self.community.downloading();
-        let date = release.release_time.split('T').next().unwrap_or_default();
+        let date = release_date(&release.release_time);
+        let description = if date.is_empty() {
+            kind
+        } else if group == ReleaseGroup::Latest {
+            self.i18n.with(
+                M::LatestReleaseDescription,
+                &[("kind", &kind), ("date", &date)],
+            )
+        } else {
+            date
+        };
         row()
-            .h(px(64.))
+            .id(("release-row", index))
+            .group("release-row")
+            .h(px(42.))
+            .flex_none()
             .px_3()
-            .gap_3()
+            .gap_2()
             .rounded_md()
             .hover(|s| s.bg(rgb(0xf4f8fc)))
             .child(
-                center()
-                    .size(px(38.))
+                img(Arc::clone(&GRASS))
+                    .w(px(28.))
+                    .h(px(32.))
                     .flex_none()
-                    .rounded_md()
-                    .bg(rgb(0xeaf4ff))
-                    .child(icon(CUBE).size(px(21.)).text_color(rgb(BLUE))),
+                    .object_fit(ObjectFit::Contain),
             )
             .child(
                 column()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
-                    .child(heading(release.id.clone()).text_size(px(15.)).truncate())
                     .child(
-                        row()
-                            .gap_2()
-                            .child(
-                                small(kind)
-                                    .px_2()
-                                    .rounded_full()
-                                    .bg(rgb(PALE))
-                                    .text_color(rgb(BLUE)),
-                            )
-                            .child(small(date)),
-                    ),
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .child(release.id.clone())
+                            .truncate(),
+                    )
+                    .child(small(description).text_color(rgb(0x868e99)).truncate()),
             )
-            .child(
-                button(if installed {
-                    self.i18n.text(M::Installed)
-                } else {
-                    self.i18n.text(M::Install)
-                })
-                .id(("install", index))
-                .w(px(82.))
-                .h(px(32.))
-                .rounded_full()
-                .when(enabled, |s| {
-                    s.bg(rgb(BLUE))
-                        .border_color(rgb(BLUE))
-                        .text_color(rgb(WHITE))
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.85))
-                        .on_click(cx.listener(move |app, _, _, cx| app.install_vanilla(index, cx)))
-                }),
-            )
+            .when(installed, |s| {
+                s.child(small(self.i18n.text(M::Installed)).flex_none())
+            })
+            .when(enabled, |s| {
+                s.child(
+                    row()
+                        .flex_none()
+                        .invisible()
+                        .group_hover("release-row", |s| s.visible())
+                        .child(small(self.i18n.text(M::Install)).text_color(rgb(BLUE)))
+                        .child(icon("M9 5 16 12 9 19").text_color(rgb(BLUE))),
+                )
+                .cursor_pointer()
+                .on_click(cx.listener(move |app, _, _, cx| app.vanilla.select_version(index, cx)))
+            })
+    }
+
+    pub(super) fn vanilla_page(&self, cx: &Cx) -> Stateful<Div> {
+        if self.vanilla.selected.is_some() {
+            self.vanilla_download_page(cx)
+        } else {
+            self.vanilla_version_catalog_page(cx)
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Release, ReleaseGroup, release_group};
-
-    fn release(id: &str, kind: &str) -> Release {
-        Release {
-            id: id.into(),
-            url: String::new(),
-            sha1: String::new(),
-            kind: kind.into(),
-            release_time: String::new(),
-        }
-    }
-
-    #[test]
-    fn release_group_keeps_latest_separate_from_formal_releases() {
-        assert_eq!(
-            release_group(&release("1.21.4", "release"), true),
-            ReleaseGroup::Latest
-        );
-        assert_eq!(
-            release_group(&release("1.20.6", "release"), false),
-            ReleaseGroup::Release
-        );
-    }
-
-    #[test]
-    fn release_group_classifies_snapshot_variants() {
-        assert_eq!(
-            release_group(&release("24w14potato", "snapshot"), false),
-            ReleaseGroup::AprilFools
-        );
-        assert_eq!(
-            release_group(&release("24w13a", "snapshot"), false),
-            ReleaseGroup::Snapshot
-        );
-        assert_eq!(
-            release_group(&release("b1.7.3", "old_beta"), false),
-            ReleaseGroup::Old
-        );
-    }
-}
+mod tests;

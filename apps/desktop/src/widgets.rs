@@ -1,10 +1,11 @@
 use gpui::{prelude::*, *};
 
-pub const BLUE: u32 = 0x106fca;
+pub const BLUE: u32 = 0x1676d2;
 pub const WHITE: u32 = 0xffffff;
 pub const MUTED: u32 = 0x788899;
 pub const PALE: u32 = 0xe6f3ff;
 pub const CUBE: &str = "M12 2 22 7 22 17 12 22 2 17 2 7Z M2 7 12 12 22 7 M12 12V22";
+pub const PAPER: &str = "M6 3H14L19 8V21H6Z M14 3V8H19 M9 12H16 M9 16H16";
 pub const DOWN: &str = "M6 9 12 15 18 9";
 pub const UP: &str = "M6 15 12 9 18 15";
 pub const GRID: &str = "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z";
@@ -37,9 +38,9 @@ pub fn card() -> Div {
         .flex_none()
         .p_4()
         .gap_3()
-        .rounded_md()
+        .rounded(px(8.))
         .bg(rgb(WHITE))
-        .shadow_sm()
+        .shadow_md()
 }
 pub fn heading(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text.into())
@@ -55,7 +56,8 @@ pub fn sidebar(width: f32) -> Div {
         .py_3()
         .w(px(width))
         .bg(rgb(WHITE))
-        .shadow_sm()
+        .border_r_1()
+        .border_color(rgb(0xd8e4f1))
 }
 pub fn content(id: &'static str) -> Stateful<Div> {
     column()
@@ -78,8 +80,9 @@ pub fn pill(active: bool) -> Div {
 pub fn option(label: String, path: &str, active: bool) -> Div {
     row()
         .h(px(36.))
+        .flex_none()
         .text_color(rgb(MUTED))
-        .when(active, |s| s.text_color(rgb(BLUE)).bg(rgb(PALE)))
+        .when(active, |s| s.text_color(rgb(BLUE)))
         .child(
             div()
                 .w(px(4.))

@@ -54,7 +54,7 @@ impl Launcher {
         let (Some(root), Some(item)) = (self.catalog.directory(), self.catalog.current()) else {
             return;
         };
-        let Some(account) = self.login.selected(&self.demo.account) else {
+        let Some(account) = self.login.selected(self.offline.name(cx)) else {
             self.session = Session::Failed(Failure::Account);
             cx.notify();
             return;
@@ -74,6 +74,10 @@ impl Launcher {
 
     pub(super) fn start_game(&mut self, request: Request, renewed: bool, cx: &mut Cx) {
         self.session = Session::Preparing(request.version.clone());
+        let offline_name = self
+            .login
+            .is_offline()
+            .then(|| request.account.name.clone());
         let retry = (!renewed).then(|| request.clone());
         cx.notify();
         let start = tokio::spawn(
@@ -85,6 +89,9 @@ impl Launcher {
                     let wait = tokio::spawn(game::wait(running));
                     let _ = this.update(cx, |app, cx| {
                         if let Session::Preparing(name) = &mut app.session {
+                            if let Some(name) = offline_name {
+                                app.offline.remember(name);
+                            }
                             app.session = Session::Running(std::mem::take(name));
                             cx.notify();
                         }

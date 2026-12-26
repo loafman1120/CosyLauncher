@@ -102,24 +102,32 @@ impl Launcher {
             )
         };
         row()
+            .h(px(52.))
             .gap_3()
-            .child(icon(CUBE).size(px(28.)).text_color(rgb(BLUE)))
+            .child(
+                center()
+                    .size(px(38.))
+                    .rounded(px(8.))
+                    .bg(rgb(PALE))
+                    .child(icon(PAPER).size(px(25.)).text_color(rgb(BLUE))),
+            )
             .child(
                 column()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(item.name.clone()))
+                    .child(div().text_size(px(15.)).truncate().child(item.name.clone()))
                     .child(small(description).truncate()),
             )
     }
 
     pub(super) fn versions(&self, cx: &Cx) -> Div {
         let side = sidebar(296.)
-            .child(small(self.i18n.text(M::Folders)).mx_3().mb_2())
+            .child(small(self.i18n.text(M::Folders)).mx_4().mb_2())
             .child(
                 column()
                     .border_l_4()
                     .border_color(rgb(BLUE))
+                    .mx_4()
                     .pl_3()
                     .text_color(rgb(BLUE))
                     .child(self.i18n.text(M::GameFolder))
@@ -127,7 +135,7 @@ impl Launcher {
                         s.child(small(path.display().to_string()).truncate())
                     }),
             )
-            .child(small(self.i18n.text(M::AddImport)).mx_3().mt_4())
+            .child(small(self.i18n.text(M::AddImport)).mx_4().mt_5().mb_1())
             .child(option(
                 self.i18n.text(M::NewFolder),
                 "M2 6V20H22V6H11L9 3H2Z M2 10H22",
@@ -139,15 +147,32 @@ impl Launcher {
                 false,
             ))
             .child(option(self.i18n.text(M::ImportPack), CUBE, false));
+        let loader = self
+            .catalog
+            .items()
+            .first()
+            .and_then(|item| item.loader_version.split_whitespace().next())
+            .map(|name| {
+                let mut chars = name.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                    .unwrap_or_else(|| name.to_owned())
+            })
+            .unwrap_or_else(|| self.i18n.text(M::LocalVersions));
+        let group_title = self.i18n.with(
+            M::LoaderVersions,
+            &[
+                ("loader", &loader),
+                ("count", &self.catalog.items().len().to_string()),
+            ],
+        );
         let group = row()
             .id("group")
             .cursor_pointer()
             .justify_between()
             .hover(|s| s.text_color(rgb(BLUE)))
-            .child(heading(
-                self.i18n
-                    .text_count(M::LocalVersions, self.catalog.items().len()),
-            ))
+            .child(heading(group_title).text_size(px(16.)))
             .child(icon(if self.collapsed {
                 DOWN
             } else {
@@ -161,12 +186,10 @@ impl Launcher {
             s.children(self.catalog.items().iter().enumerate().map(|(i, item)| {
                 self.instance(item)
                     .id(("instance", i))
-                    .p_2()
+                    .px_2()
+                    .py_3()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(self.catalog.is_selected(i), |s| {
-                        s.bg(rgb(PALE)).text_color(rgb(BLUE))
-                    })
                     .hover(|s| s.bg(rgb(0xdaf0ff)))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.select(i);
@@ -174,9 +197,13 @@ impl Launcher {
                     }))
             }))
         });
+        let notice = self
+            .catalog
+            .notice()
+            .filter(|notice| !matches!(notice, CatalogNotice::Issues(_)));
         sidebar_page(side).child(
             content("versions-list")
-                .when_some(self.catalog.notice(), |s, notice| {
+                .when_some(notice, |s, notice| {
                     s.child(card().child(small(self.catalog_notice(notice))))
                 })
                 .when(!self.catalog.items().is_empty(), |s| s.child(list)),
@@ -202,7 +229,7 @@ impl Launcher {
             )
             .child(
                 card()
-                    .child(heading(self.i18n.text(M::Personalize)))
+                    .child(heading(self.i18n.text(M::Personalize)).text_size(px(16.)))
                     .child(field(self.i18n.text(M::Icon), self.i18n.text(M::Auto)))
                     .child(field(self.i18n.text(M::Category), self.i18n.text(M::Auto)))
                     .child(actions([
@@ -213,7 +240,7 @@ impl Launcher {
             )
             .child(
                 card()
-                    .child(heading(self.i18n.text(M::Shortcuts)))
+                    .child(heading(self.i18n.text(M::Shortcuts)).text_size(px(16.)))
                     .child(actions([
                         self.i18n.text(M::VersionFolder),
                         self.i18n.text(M::SavesFolder),
@@ -222,13 +249,16 @@ impl Launcher {
                     ])),
             )
             .child(
-                card().child(heading(self.i18n.text(M::Advanced))).child(
-                    actions([self.i18n.text(M::ExportScript), self.i18n.text(M::Repair)]).child(
-                        button(self.i18n.text(M::DeleteVersion))
-                            .text_color(rgb(0xc37979))
-                            .border_color(rgb(0xeacaca)),
+                card()
+                    .child(heading(self.i18n.text(M::Advanced)).text_size(px(16.)))
+                    .child(
+                        actions([self.i18n.text(M::ExportScript), self.i18n.text(M::Repair)])
+                            .child(
+                                button(self.i18n.text(M::DeleteVersion))
+                                    .text_color(rgb(0xc37979))
+                                    .border_color(rgb(0xeacaca)),
+                            ),
                     ),
-                ),
             );
         sidebar_page(side).child(body)
     }

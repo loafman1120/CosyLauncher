@@ -62,9 +62,6 @@ impl Catalog {
     pub fn current(&self) -> Option<&InstanceSummary> {
         self.items().get(self.selected)
     }
-    pub fn is_selected(&self, index: usize) -> bool {
-        index == self.selected && index < self.items().len()
-    }
     pub fn select(&mut self, index: usize) -> bool {
         if index >= self.items().len() {
             return false;

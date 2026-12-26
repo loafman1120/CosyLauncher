@@ -136,6 +136,8 @@ impl Session<'_> {
         }
         Ok(Account {
             name: profile.name.clone(),
+            skin_url: None,
+            textures: None,
             id: Uuid::parse_str(&profile.id).map_err(|_| Error::Auth("character UUID"))?,
             token: self.token.clone(),
             client_id: String::new(),

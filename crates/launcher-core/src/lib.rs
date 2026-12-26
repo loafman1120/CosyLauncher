@@ -18,6 +18,7 @@ pub mod image;
 pub mod launch;
 pub mod manifest;
 pub mod repository;
+pub mod skin;
 use serde::Deserialize;
 use std::path::PathBuf;
 

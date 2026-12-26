@@ -57,7 +57,7 @@ impl Loader {
 pub struct LoaderEntry {
     pub loader: LoaderVersion,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct LoaderVersion {
     pub version: String,
     pub stable: Option<bool>,

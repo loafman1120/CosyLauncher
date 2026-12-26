@@ -5,6 +5,7 @@ use std::ops::Range;
 pub(super) struct Input {
     focus: FocusHandle,
     pub(super) borderless: bool,
+    pub(super) username: bool,
     pub(super) hint: String,
     pub text: String,
     marked: Option<Range<usize>>,
@@ -15,6 +16,7 @@ impl Input {
         Self {
             focus: cx.focus_handle(),
             borderless: false,
+            username: false,
             hint: String::new(),
             text: String::new(),
             marked: None,
@@ -152,11 +154,14 @@ impl Render for Input {
             .h(px(28.))
             .px_2()
             .rounded_sm()
+            .when(self.username, |s| {
+                s.pr(px(30.)).gap_0().when(focused, |s| s.bg(rgb(0xe4f1ff)))
+            })
             .when(!self.borderless, |s| {
                 s.border_1()
                     .border_color(rgb(if focused { BLUE } else { 0x78aff0 }))
             })
-            .when(self.text.is_empty() && !focused, |s| {
+            .when(self.text.is_empty() && (!focused || self.username), |s| {
                 s.text_color(rgb(0xa5a5a5))
             })
             .on_mouse_down(
@@ -182,17 +187,17 @@ impl Render for Input {
                 }
                 cx.stop_propagation();
             }))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(if self.text.is_empty() && !focused {
-                        self.hint.to_owned()
-                    } else {
-                        self.text.clone()
-                    }),
-            )
-            .when(focused, |s| {
+            .child(div().min_w_0().truncate().child(
+                if self.text.is_empty() && (!focused || self.username) {
+                    self.hint.to_owned()
+                } else {
+                    self.text.clone()
+                },
+            ))
+            .when(focused && self.username && self.text.is_empty(), |s| {
+                s.child(div().absolute().left_2().w(px(1.)).h(px(16.)).bg(rgb(BLUE)))
+            })
+            .when(focused && !(self.username && self.text.is_empty()), |s| {
                 s.child(div().w(px(1.)).h(px(16.)).bg(rgb(BLUE)))
             })
             .child(

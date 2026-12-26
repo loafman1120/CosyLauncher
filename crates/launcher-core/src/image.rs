@@ -93,6 +93,25 @@ impl ImageLoader {
     }
 }
 
+/// Renders the front face and hat layer from a Java player skin as a pixel-sharp PNG.
+pub fn player_face(skin: &DynamicImage) -> Result<Vec<u8>> {
+    if skin.width() != 64 || !matches!(skin.height(), 32 | 64) {
+        return Err(Error::Invalid("Minecraft skin dimensions"));
+    }
+    let mut face = skin.crop_imm(8, 8, 8, 8).into_rgba8();
+    let hat = skin.crop_imm(40, 8, 8, 8).into_rgba8();
+    // Legacy skins often fill the unused hat area with a solid color.
+    if skin.height() == 64 || hat.pixels().any(|p| p[3] < 255) {
+        image::imageops::overlay(&mut face, &hat, 0, 0);
+    }
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(face)
+        .resize_exact(112, 112, FilterType::Nearest)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(Error::Image)?;
+    Ok(png.into_inner())
+}
+
 fn resize(image: DynamicImage, options: ResizeOptions) -> DynamicImage {
     let (source_width, source_height) = (image.width(), image.height());
     let width = if options.width == 0 {
@@ -127,6 +146,21 @@ fn resize(image: DynamicImage, options: ResizeOptions) -> DynamicImage {
 mod tests {
     use super::*;
     use image::{ImageFormat, Rgba, RgbaImage};
+
+    #[test]
+    fn player_face_combines_layers_and_rejects_non_skins() -> Result<()> {
+        let mut skin = RgbaImage::new(64, 64);
+        skin.put_pixel(8, 8, Rgba([1, 2, 3, 255]));
+        skin.put_pixel(41, 8, Rgba([4, 5, 6, 255]));
+        let png = player_face(&DynamicImage::ImageRgba8(skin))?;
+        let face = image::load_from_memory(&png)
+            .map_err(Error::Image)?
+            .into_rgba8();
+        assert_eq!(face.get_pixel(0, 0).0, [1, 2, 3, 255]);
+        assert_eq!(face.get_pixel(14, 0).0, [4, 5, 6, 255]);
+        assert!(player_face(&DynamicImage::new_rgba8(8, 8)).is_err());
+        Ok(())
+    }
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
         let image = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
